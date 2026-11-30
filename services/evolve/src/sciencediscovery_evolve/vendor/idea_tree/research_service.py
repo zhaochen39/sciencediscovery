@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ...auth import require_internal_token
 from ...logging_config import get_logger
+from . import co_scientist
 from .research import IdeaTreeEngine, ResearchStore, node, now
 from .prompts import DEFAULTS, CRITERIA
 from .templates import INTENSITIES, TEMPLATES, apply_intensity, snapshot
@@ -20,7 +21,18 @@ from .templates import INTENSITIES, TEMPLATES, apply_intensity, snapshot
 log = get_logger('idea_research')
 
 
+class ResearchFeatures(BaseModel):
+    audit: bool = False
+    evidence: bool = False
+    pairwise: bool = False
+    proximity: bool = False
+    scheduler: bool = False
+    execution: bool = False
+    memory: bool = False
+
+
 class Settings(BaseModel):
+    coScientist: ResearchFeatures = Field(default_factory=ResearchFeatures)
     templateId: str = 'scientific-hypothesis-general/v1'
     explorationIntensity: str = 'standard'
     maxRounds: int = Field(default=3, ge=1, le=100)
@@ -64,6 +76,11 @@ class Command(BaseModel):
     settings: Settings = Field(default_factory=Settings)
     modelId: str = ''
     llm: dict = Field(default_factory=dict)
+    feedbackType: str = Field(default='guidance', max_length=40)
+    feedbackText: str = Field(default='', max_length=8000)
+    nodeId: str = Field(default='', max_length=120)
+    hardConstraints: list[str] = Field(default_factory=list, max_length=20)
+    requestedValidation: str = Field(default='', max_length=2000)
 
 
 router = APIRouter(prefix='/idea-tree/research', dependencies=[Depends(require_internal_token)])
@@ -166,7 +183,7 @@ def reconcile_orphaned_researches():
 
 def research_view(s):
     """The research's own state, without the tree (and without the tree's revision)."""
-    return {k: copy.deepcopy(v) for k, v in s.items() if k not in ['nodes', 'materials', 'revision']}
+    return {k: copy.deepcopy(v) for k, v in s.items() if k not in ['nodes', 'materials', 'revision', 'evidenceCorpus']}
 
 
 def backfill_research_summaries():
@@ -264,15 +281,53 @@ async def command(c: Command):
             s = dict(id=c.researchId or 'research-' + uuid.uuid4().hex, projectId=c.projectId, sessionId=c.sessionId,
                      objective=c.objective, materials=c.materials, settings=apply_intensity(c.settings.model_dump(), c.settings.explorationIntensity), template=snapshot(c.settings.templateId), modelId=c.modelId,
                      status='paused', phase='ideate', round=0, batch=[], batchCompleted=0, tokens=0, usageKnown=True,
-                     reason=None, currentNodeId=None, createdAt=now(), updatedAt=now(), nodes=[node('ROOT', None, c.objective, 'direction', 0)])
+                     reason=None, currentNodeId=None, createdAt=now(), updatedAt=now(), nodes=[node('ROOT', None, c.objective, 'direction', 0)],
+                     researchFeedback=[], executionRecords=[], schedulerLog=[], memoryRecords=[])
             if store().path(c.projectId, c.sessionId, s['id']).exists():
                 raise HTTPException(409, 'Research already exists')
+            if c.settings.coScientist.evidence:
+                try:
+                    s['evidenceCorpus'] = co_scientist.load_corpus()
+                except (OSError, ValueError):
+                    log.warning('Idea Tree evidence corpus unavailable or invalid')
+                    s['evidenceCorpus'] = []
+            if c.settings.coScientist.memory:
+                s['memoryRecords'] = store().read_memory(c.projectId)[-20:]
+            if c.settings.coScientist.audit:
+                s['researchManifest'] = dict(version=1, modelId=c.modelId,
+                    objectiveHash=co_scientist.digest(c.objective), materialsHash=co_scientist.digest(c.materials),
+                    settingsHash=co_scientist.digest(s['settings']), templateHash=co_scientist.digest(s['template']),
+                    corpusHash=co_scientist.digest(s.get('evidenceCorpus', [])), createdAt=s['createdAt'])
             start(s, c.llm)
             return view(s)
         s = state_for(c.projectId, c.sessionId, c.researchId)
         if c.operation == 'get':
             return view(s)
-        if c.operation == 'continue':
+        if c.operation == 'feedback':
+            if not c.feedbackText.strip():
+                raise ValueError('Feedback text is required')
+            if s.get('status') in ['completed', 'ended']:
+                raise HTTPException(409, 'Research has ended; create a new research')
+            if c.feedbackType not in ('guidance', 'accept_candidate', 'reject_candidate', 'revise_candidate'):
+                raise ValueError('Unknown feedback type')
+            if c.nodeId and not any(node.get('id') == c.nodeId for node in s.get('nodes', [])):
+                raise ValueError('Feedback node does not exist')
+            if c.feedbackType in ('accept_candidate', 'reject_candidate') and not c.nodeId:
+                raise ValueError('Candidate feedback requires nodeId')
+            if len(c.hardConstraints) > 20 or any(not item.strip() or len(item) > 1000 for item in c.hardConstraints):
+                raise ValueError('Invalid hard constraint')
+            feedback = dict(id='feedback-' + uuid.uuid4().hex, type=c.feedbackType, nodeId=c.nodeId or None,
+                            text=c.feedbackText.strip(), hardConstraints=[item.strip() for item in c.hardConstraints],
+                            requestedValidation=c.requestedValidation.strip() or None, createdBy='scientist', createdAt=now())
+            s.setdefault('researchFeedback', []).append(feedback)
+            if c.nodeId:
+                selected = next(node for node in s['nodes'] if node['id'] == c.nodeId)
+                selected['scientistDecision'] = c.feedbackType
+                if c.feedbackType == 'reject_candidate':
+                    selected['searchStatus'] = 'pruned'
+                    selected['pruneReason'] = 'Rejected by scientist'
+            store().save(s)
+        elif c.operation == 'continue':
             if s['status'] == 'budget_exhausted':
                 raise HTTPException(409, 'Research exhausted its token budget; increase the token limit and start a new research')
             if s['status'] in ['completed', 'ended']:

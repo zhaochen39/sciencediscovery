@@ -304,7 +304,18 @@ export interface UpdateMemoryGraphSettingsRequest {
  * 空值即默认：未填写的字段使用代码默认值。
  * 生效时机：保存后对后续 Run 立即生效，进行中的 Run 不受影响。
  */
+export interface IdeaTreeResearchFeatures {
+  audit?: boolean;
+  evidence?: boolean;
+  pairwise?: boolean;
+  proximity?: boolean;
+  scheduler?: boolean;
+  execution?: boolean;
+  memory?: boolean;
+}
+
 export interface IdeaTreeSettings {
+  coScientist?: IdeaTreeResearchFeatures;
   templateId: "scientific-hypothesis-general/v1" | "water-treatment-materials/v1";
   explorationIntensity: "quick" | "standard" | "deep";
   maxTokens?: number | null;
@@ -330,6 +341,7 @@ export interface IdeaTreeSettings {
  *  change and inherits the rest, so lowering `maxDepth` keeps the global
  *  template. */
 export interface IdeaTreeSettingsOverride {
+  coScientist?: IdeaTreeResearchFeatures;
   templateId?: IdeaTreeSettings["templateId"];
   explorationIntensity?: IdeaTreeSettings["explorationIntensity"];
   maxDepth?: number;

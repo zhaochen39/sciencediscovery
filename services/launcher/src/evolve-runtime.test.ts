@@ -171,9 +171,10 @@ test("shutdown while health or auth is completing cannot publish a connection", 
     } finally { deliverSignal?.(); await stopping; await runtime.stop(); }
   }
 }));
-test("owned sidecars receive documented candidate/log settings, with source-only provisioning settings and no model secrets", async () => fixture(async context => {
+test("owned sidecars receive documented candidate, evidence and log settings, with source-only provisioning settings and no model secrets", async () => fixture(async context => {
   const settings = {
     SCIENCE_AGENT_EVOLVE_CANDIDATE_DIR: join(context.dataDir, 'operator-candidates'),
+    SCIENCE_AGENT_IDEA_EVIDENCE_CORPUS: join(context.dataDir, 'evidence.json'),
     SCIENCE_AGENT_EVOLVE_LOG_LEVEL: 'debug', SCIENCE_AGENT_LOG_LEVEL: 'warning', SCIENCE_AGENT_LOG_DIR: join(context.dataDir, 'operator-logs'),
     SCIENCE_AGENT_LOG_MAX_BYTES: '2048', SCIENCE_AGENT_LOG_BACKUP_COUNT: '2',
   };

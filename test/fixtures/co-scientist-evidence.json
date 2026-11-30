@@ -1,0 +1,9 @@
+[
+  {
+    "id": "packaging-rh-fixture-01",
+    "title": "Synthetic humidity and recovery-rate measurements for paper coating",
+    "url": "https://example.invalid/test-fixture/packaging-rh-01",
+    "scope": "measurement",
+    "excerpt": "Synthetic fixture, not published data. At 80% relative humidity, coating A had a 42% recovery rate after 10 cycles, below the fixture requirement of 70%. The result applies only to A and the specified conditioning; B, C and D were not measured."
+  }
+]

@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from ...logging_config import get_logger
-from . import prompts
+from . import co_scientist, prompts
 from .research_tree import ResearchTree
+from .research_scheduler import ResearchTask, schedule_candidates, schedule_optional
 from .templates import snapshot
 
 log = get_logger('idea_research')
@@ -122,6 +123,16 @@ def validate_result(role: str, value: Any, assessor_roles: set[str]) -> dict:
         text(value.get("reason"), "reason", 4000)
     else:
         text(value.get("text"), "text")
+        if role == 'execute':
+            if value.get('status') not in ('succeeded', 'failed', 'timeout', 'cancelled', 'unavailable'):
+                raise ValueError('Execution status is invalid')
+            if value.get('failureReason') is not None:
+                text(value['failureReason'], 'failureReason', 2000)
+            if value.get('resultHandle') is not None:
+                text(value['resultHandle'], 'resultHandle', 240)
+            observations = value.get('observations', [])
+            if not isinstance(observations, list) or not all(isinstance(item, str) and item.strip() for item in observations):
+                raise ValueError('observations must be an array of non-empty strings')
         if role in assessor_roles:
             score = value.get("score")
             if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score) or not 1 <= score <= 10:
@@ -146,6 +157,26 @@ class ResearchStore:
             if not part or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in part):
                 raise ValueError("Invalid research scope")
         return self.root / project / session / f"{research}.json"
+
+    def memory_path(self, project: str) -> Path:
+        if not project or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in project):
+            raise ValueError('Invalid research scope')
+        return self.root / project / 'research-memory.json'
+
+    def read_memory(self, project: str) -> list[dict]:
+        path = self.memory_path(project)
+        if not path.exists():
+            return []
+        try:
+            value = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return []
+        return value if isinstance(value, list) else []
+
+    def append_memory(self, project: str, record: dict) -> None:
+        records = self.read_memory(project)
+        records.append(record)
+        self._write(self.memory_path(project), records[-200:])
 
     def summary_path(self, project: str, session: str, research: str) -> Path:
         """The list projection's companion file, beside the full document.
@@ -174,7 +205,7 @@ class ResearchStore:
 
     def write_summary(self, state: dict) -> None:
         document = self.path(state['projectId'], state['sessionId'], state['id']).stat()
-        summary = {key: value for key, value in state.items() if key not in ('nodes', 'materials', 'revision')}
+        summary = {key: value for key, value in state.items() if key not in ('nodes', 'materials', 'revision', 'evidenceCorpus', 'pairwiseComparisons', 'similarityDecisions')}
         # The marker ties the projection to the document it was built from. Size and
         # nanosecond mtime catch a truncated or replaced document without reading it;
         # this is not a cryptographic digest, so a same-size rewrite with a preserved
@@ -245,7 +276,7 @@ class ResearchStore:
             state = self.read_summary(project, session, path.stem)
             if state is None:
                 state = json.loads(path.read_text(encoding='utf-8'))
-                state = {key: value for key, value in state.items() if key not in ('nodes', 'materials', 'revision')}
+                state = {key: value for key, value in state.items() if key not in ('nodes', 'materials', 'revision', 'evidenceCorpus', 'pairwiseComparisons', 'similarityDecisions')}
             records.append(state)
         return sorted(records, key=lambda s: s['createdAt'], reverse=True)
 
@@ -265,15 +296,20 @@ def graph_node(n: dict, heavy: bool = True) -> dict:
     rather than with what changed, so a frame leaves them out; both stay available
     on an explicit `get`.
     """
+    execution = n.get('executionResult')
     view = {**n, 'searchStatus': n.get('searchStatus', 'active'), 'priority': n.get('priority', 0),
-            'attemptCount': n.get('attemptCount', 0), 'artifactRefs': [], 'activeExecutionId': None,
-            'lastExecutionId': None, 'completedResultHandle': None, 'pruneReason': n.get('pruneReason')}
+            'attemptCount': n.get('attemptCount', 0), 'artifactRefs': [],
+            'activeExecutionId': None, 'lastExecutionId': execution.get('executionId') if execution else None,
+            'completedResultHandle': execution.get('resultHandle') if execution and execution.get('status') == 'succeeded' else None,
+            'executionStatus': execution.get('status') if execution else None,
+            'pruneReason': n.get('pruneReason')}
     if heavy:
         # Serialised only for an explicit `get`: a frame never builds the string it
         # would drop, which is the whole point of the lean shape.
         view['result'] = json.dumps(n['stages'], ensure_ascii=False) if n['stages'] else None
     else:
         view.pop('insightRecords', None)
+        view.pop('evidenceReview', None)
     return view
 
 
@@ -293,7 +329,9 @@ def node_signature(n: dict) -> tuple:
             n.get('createdAt'), n.get('updatedAt'),
             n.get('cycleComplete'), tuple(n.get('propagatedTo', ())), n.get('trimmedDirection'),
             tuple(n.get('derivedFromCandidateIds', ())), tuple(n.get('addressesInsightIds', ())),
-            n.get('targetedWeakness'), n.get('explorationType'))
+            n.get('targetedWeakness'), n.get('explorationType'), n.get('mechanismSignature'),
+            n.get('similarTo', {}).get('candidateId'), n.get('similarTo', {}).get('similarity'),
+            n.get('executionResult', {}).get('status'), n.get('executionResult', {}).get('resultHandle'))
 
 
 def graph_edges(nodes: list[dict], only: set[str] | None = None) -> list[dict]:
@@ -342,6 +380,12 @@ class IdeaTreeEngine:
             raise Interrupted()
 
     def role_prompt(self, role):
+        if role == 'pairwise':
+            return co_scientist.PAIRWISE_PROMPT
+        if role == 'evidence':
+            return co_scientist.EVIDENCE_PROMPT
+        if role == 'execute':
+            return co_scientist.EXECUTION_PROMPT
         config = self.state['settings']
         template = self.state.setdefault('template', snapshot('scientific-hypothesis-general/v1'))
         fields = {'design': 'designSystemPrompt', 'aggregate': 'aggregatorSystemPrompt', 'propagate': 'propagateInsightSystemPrompt'}
@@ -383,7 +427,7 @@ class IdeaTreeEngine:
             remaining -= step
         self.check_stop()
 
-    def transport(self, system, payload):
+    def transport(self, system, payload, *, optional=False):
         # No temperature: some gateways accept only their own value (Kimi: "only 1 is allowed"). See completion.py.
         # No max_tokens either: the per-call cap was removed (#1281), so the call
         # leaves that ceiling to the model and the service behind it.
@@ -391,9 +435,10 @@ class IdeaTreeEngine:
         fields = dict(messages=[dict(role='system', content=system), dict(role='user', content=json.dumps(payload, ensure_ascii=False))])
         body = json.dumps(fields).encode()
         request = urllib.request.Request(self.endpoint['url'], data=body, headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.endpoint['token']})
-        for attempt in range(self.MAX_ATTEMPTS):
+        attempts = 1 if optional else self.MAX_ATTEMPTS
+        for attempt in range(attempts):
             try:
-                with urllib.request.urlopen(request, timeout=1230) as response:
+                with urllib.request.urlopen(request, timeout=90 if optional else 1230) as response:
                     result = json.load(response)
                 usage = result.get('usage')
                 return result['choices'][0]['message']['content'], usage.get('total_tokens') if isinstance(usage, dict) else None
@@ -402,24 +447,29 @@ class IdeaTreeEngine:
                 try:
                     if error.code == 429 and is_permanent_quota(detail):
                         raise RuntimeError(f"Model HTTP 429: permanent quota error, not retried: {detail}") from error
-                    if (error.code == 429 or error.code >= 500) and attempt + 1 < self.MAX_ATTEMPTS:
+                    if (error.code == 429 or error.code >= 500) and attempt + 1 < attempts:
                         self.wait_for_retry(self.retry_delay(error, attempt))
                         continue
                     if error.code == 429:
-                        raise RuntimeError(f"Model HTTP 429: retry budget exhausted after {self.MAX_ATTEMPTS} attempts: {detail}") from error
+                        raise RuntimeError(f"Model HTTP 429: retry budget exhausted after {attempts} attempts: {detail}") from error
                     raise RuntimeError(f"Model HTTP {error.code}: {detail}") from error
                 finally:
                     error.close()
             except (urllib.error.URLError, TimeoutError):
                 raise
 
-    async def ask(self, role: str, payload: dict, check=None) -> dict:
-        activity = dict(role=role, nodeId=self.state.get('currentNodeId'),
+    async def ask(self, role: str, payload: dict, check=None, *, node_id=None) -> dict:
+        activity = dict(role=role, nodeId=node_id or self.state.get('currentNodeId'),
                         round=self.state['round'] + (1 if role == 'ideate' else 0), status='running', startedAt=now(), finishedAt=None, error=None)
+        if self.enabled('audit'):
+            activity.update(inputHash=co_scientist.digest(payload), promptHash=co_scientist.digest(self.role_prompt(role)),
+                            tokens=0, usageKnown=True, attempts=0)
         self.state.setdefault('activities', []).append(activity)
         self.save()
         try:
-            result = await self._ask(role, payload, check)
+            result = await self._ask(role, payload, check, activity)
+            if self.enabled('audit'):
+                activity['resultHash'] = co_scientist.digest(result)
             activity['status'] = 'completed'
             return result
         except (Interrupted, BudgetReached):
@@ -432,10 +482,13 @@ class IdeaTreeEngine:
             activity['finishedAt'] = now()
             self.save()
 
-    async def _ask(self, role: str, payload: dict, check=None) -> dict:
+    async def _ask(self, role: str, payload: dict, check=None, activity=None) -> dict:
         """The model's validated result. `check` adds rules that need the tree; breaking one gets the same one correction."""
         self.check_stop()
         shape = '{"candidates":[{"parentId":"selected id", "direction":"new direction when needed", "refinements":[], "hypothesis":"...", "basedOnCandidateIds":[], "addressesInsightIds":[], "targetedWeakness":"...", "expectedImprovement":"...", "newRisk":"...", "rationale":"...", "explorationType":"exploit or explore"}],"reason":"..."}' if role == 'ideate' else ('{"text":"...","score":1.0}' if role in {item['id'] for item in self.assessors()} else ('{"text":"...","strengths":[],"failureModes":[],"uncertainties":[],"evidenceGaps":[],"recommendedNextMoves":[],"constraintFlags":[],"confidence":0.0}' if role == 'aggregate' else '{"text":"..."}'))
+        shape = {'pairwise': '{"text":"...","winner":"A, B or tie"}',
+                 'evidence': '{"text":"...","outcome":"supported, contradicted or unresolved","sourceIds":[]}',
+                 'execute': '{"text":"...","status":"succeeded, failed, timeout, cancelled or unavailable","observations":[],"resultHandle":"..."}'}.get(role, shape)
         system = self.role_prompt(role) + '\nReturn JSON only, matching: ' + shape
         for attempt in range(2):
             self.check_stop()
@@ -453,7 +506,7 @@ class IdeaTreeEngine:
                 if self.call_override:
                     raw, usage = await self.call_override(role, payload)
                 else:
-                    raw, usage = await asyncio.to_thread(self.transport, system, payload)
+                    raw, usage = await asyncio.to_thread(self.transport, system, payload, optional=role in ('evidence', 'pairwise'))
                 received = True
             finally:
                 async with self.usage_lock:
@@ -466,6 +519,12 @@ class IdeaTreeEngine:
                         if received:
                             self.state['unreportedBudgetEstimate'] = self.state.get('unreportedBudgetEstimate', 0) + estimate
                     self.reserved -= estimate
+                    if activity is not None and 'attempts' in activity:
+                        activity['attempts'] += 1
+                        if isinstance(usage, int) and not isinstance(usage, bool) and 0 <= usage <= 2**53 - 1:
+                            activity['tokens'] += usage
+                        else:
+                            activity['usageKnown'] = False
             self.save()
             self.check_stop()
             try:
@@ -490,8 +549,227 @@ class IdeaTreeEngine:
                 payload = {**payload, 'correction': correction, 'previousResponse': str(raw)[:4000] if raw is not None else ''}
         raise AssertionError('unreachable')
 
+    def enabled(self, name):
+        return self.state['settings'].get('coScientist', {}).get(name, False)
+
+    async def verify_evidence(self, candidate):
+        if 'evidenceReview' in candidate:
+            return
+        records = candidate.get('insightRecords', [])
+        gaps = records[-1].get('evidenceGaps', []) if records else []
+        corpus = self.state.get('evidenceCorpus', [])
+        for gap in gaps[:3]:
+            sources = co_scientist.retrieve(corpus, gap, candidate['hypothesis'])
+            if sources:
+                break
+        else:
+            candidate['evidenceReview'] = dict(status='no_match' if corpus else 'unavailable')
+            return
+        allowed = {source['id'] for source in sources}
+
+        def validate(result):
+            ids = result.get('sourceIds')
+            if (result.get('outcome') not in ('supported', 'contradicted', 'unresolved') or
+                not isinstance(ids, list) or len(ids) > len(allowed) or
+                any(not isinstance(identifier, str) or identifier not in allowed for identifier in ids) or
+                len(set(ids)) != len(ids) or (result['outcome'] != 'unresolved' and not ids)):
+                raise ValueError('Review must use supplied evidence IDs and a valid outcome')
+
+        self.state['currentNodeId'] = candidate['id']
+        review = await self.optional_review('evidence', dict(
+            objective=self.state['objective'], hypothesis=candidate['hypothesis'], gap=gap, sources=sources,
+        ), validate)
+        candidate['evidenceReview'] = dict(gap=gap, sources=sources, **review)
+        self.save()
+
+    async def optional_review(self, role, payload, validate):
+        self.check_stop()
+        # Optional reviews cannot consume the allowance reserved for the primary tree.
+        if self.state['settings'].get('maxTokens'):
+            return dict(status='budget_skipped')
+        try:
+            result = await self.ask(role, payload, validate)
+        except BudgetReached:
+            self.check_stop()
+            return dict(status='budget_skipped')
+        except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError):
+            self.check_stop()
+            # The activity retains the error. The primary research can still use its rubric.
+            return dict(status='failed')
+        return dict(status='reviewed', result=result)
+
+    def effective_candidates(self):
+        state = self.state
+        candidates = [n for n in state['nodes'] if n['kind'] == 'candidate' and n['score'] is not None
+                      and n.get('searchStatus', 'active') == 'active']
+        # A confirmed execution failure is a scientific negative result. Keep it in
+        # the tree and memory for provenance, but do not recommend it while another
+        # candidate remains available. Unavailable validation is uncertainty rather
+        # than failure, so it remains eligible for a later retry or external runner.
+        if self.enabled('execution'):
+            viable = [candidate for candidate in candidates
+                      if candidate.get('executionResult', {}).get('status') != 'failed']
+            if viable:
+                candidates = viable
+        return co_scientist.shortlist(candidates, state['settings']['scoreDirection'], state.get('pairwiseComparisons', []) if self.enabled('pairwise') else [])
+
+    async def compare_frontier(self):
+        state = self.state
+        comparisons = state.setdefault('pairwiseComparisons', [])
+        # Use the original rubric shortlist so an interrupted comparison cannot
+        # change which pairs are scheduled after a resume.
+        candidates = [n for n in state['nodes'] if n['kind'] == 'candidate' and n['score'] is not None
+                      and n.get('searchStatus', 'active') == 'active']
+        frontier = co_scientist.shortlist(candidates, state['settings']['scoreDirection'], [])[:3]
+        by_pair = {frozenset((entry['a'], entry['b'])): entry for entry in comparisons}
+
+        def validate(result):
+            if result.get('winner') not in ('A', 'B', 'tie'):
+                raise ValueError('Comparison winner must be A, B or tie')
+
+        def summary(candidate):
+            evidence = candidate.get('evidenceReview', {})
+            return dict(hypothesis=candidate['hypothesis'], review=(candidate.get('insight') or '')[:1600],
+                        evidence=evidence.get('result'))
+
+        for first, second in zip(frontier, frontier[1:]):
+            if abs(first['score'] - second['score']) > co_scientist.PAIRWISE_MARGIN:
+                continue
+            key = frozenset((first['id'], second['id']))
+            comparison = by_pair.get(key)
+            if comparison and comparison.get('complete', True):
+                continue
+            if comparison is None:
+                comparison = dict(a=first['id'], b=second['id'], round=state['round'], ballots=[],
+                                  winner=None, complete=False)
+                comparisons.append(comparison)
+            ballots = comparison['ballots']
+            state['currentNodeId'] = first['id']
+            orientations = ((first, second), (second, first))
+            for a, b in orientations[len(ballots):]:
+                if ballots and not ballots[-1]['winner']:
+                    break
+                reviewed = await self.optional_review('pairwise', dict(objective=state['objective'],
+                                                      A=summary(a), B=summary(b)), validate)
+                verdict = reviewed.get('result', {}).get('winner')
+                ballots.append(dict(a=a['id'], b=b['id'], **reviewed,
+                                    winner={'A': a['id'], 'B': b['id']}.get(verdict)))
+                self.save()
+            if len(ballots) == 2 and ballots[0]['winner'] == ballots[1]['winner']:
+                comparison['winner'] = ballots[0]['winner']
+            comparison['complete'] = True
+            self.save()
+
+    def update_recommendations(self):
+        candidates = self.effective_candidates()
+        if self.enabled('proximity'):
+            candidates = co_scientist.diversify(candidates)
+        self.state['recommendedCandidateIds'] = [candidate['id'] for candidate in candidates[:3]]
+        self.save()
+
     def context(self):
-        return dict(objective=self.state['objective'], materials=self.state['materials'])
+        result = dict(objective=self.state['objective'], materials=self.state['materials'])
+        if self.enabled('feedback') or self.state.get('researchFeedback'):
+            result['scientistFeedback'] = self.state.get('researchFeedback', [])[-8:]
+            result['hardConstraints'] = [constraint for item in self.state.get('researchFeedback', [])[-8:]
+                                         for constraint in item.get('hardConstraints', [])]
+        if self.enabled('execution') and self.state.get('executionRecords'):
+            result['executionResults'] = self.state['executionRecords'][-6:]
+        if self.enabled('memory') and self.state.get('memoryRecords'):
+            result['persistentResearchMemory'] = self.state['memoryRecords'][-12:]
+        if self.enabled('scheduler') and self.state.get('schedulerLog'):
+            result['recentSchedule'] = self.state['schedulerLog'][-6:]
+        if self.enabled('pairwise') and self.state.get('pairwiseComparisons'):
+            result['recentComparisons'] = [
+                dict(a=row['a'], b=row['b'], winner=row['winner'],
+                     reason=row['ballots'][0].get('result', {}).get('text', '')[:800])
+                for row in self.state['pairwiseComparisons'][-3:] if row.get('winner')
+            ]
+        if self.enabled('evidence'):
+            reviews = [(n['id'], n['evidenceReview']) for n in self.state['nodes'] if
+                       n.get('evidenceReview', {}).get('status') == 'reviewed']
+            if reviews:
+                result['evidenceFindings'] = [dict(candidateId=identifier, gap=review['gap'],
+                                                   result=review['result'],
+                                                   sources=[dict(id=source['id'], url=source['url'], scope=source['scope'])
+                                                            for source in review['sources']])
+                                              for identifier, review in reviews[-4:]]
+        if self.enabled('proximity') and self.state.get('similarityDecisions'):
+            result['recentNearDuplicates'] = self.state['similarityDecisions'][-3:]
+        return result
+
+    def record_schedule(self, tasks: list[ResearchTask], phase: str) -> None:
+        if not self.enabled('scheduler'):
+            return
+        self.state.setdefault('schedulerLog', []).append(dict(phase=phase, round=self.state.get('round', 0),
+                                                               tasks=[task.record() for task in tasks], createdAt=now()))
+        self.state['schedulerLog'] = self.state['schedulerLog'][-100:]
+        self.save()
+
+    async def execute_candidate(self, candidate):
+        if not self.enabled('execution') or candidate.get('executionResult') is not None:
+            return candidate.get('executionResult')
+        self.check_stop()
+        # Execution is an optional validation stage. A caller-provided token cap
+        # belongs to the primary tree stages, so do not turn a validation attempt
+        # into a terminal budget failure or claim a scientific negative result.
+        if self.state['settings'].get('maxTokens'):
+            return dict(status='budget_skipped')
+        payload = dict(objective=self.state['objective'], hypothesis=candidate['hypothesis'],
+                       candidateId=candidate['id'], mode='simulated-jiuwenswarm',
+                       requestedValidation=next((item.get('requestedValidation') for item in reversed(self.state.get('researchFeedback', []))
+                                                 if item.get('nodeId') == candidate['id'] and item.get('requestedValidation')), None),
+                       priorFailures=[item for item in self.state.get('memoryRecords', [])
+                                      if item.get('kind') == 'negative_result'][-5:])
+        def validate(result):
+            if result.get('status') not in ('succeeded', 'failed', 'timeout', 'cancelled', 'unavailable'):
+                raise ValueError('Execution status must be a known terminal status')
+        try:
+            result = await self.ask('execute', payload, validate, node_id=candidate['id'])
+        except (BudgetReached, Interrupted):
+            raise
+        except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as error:
+            result = dict(text='Execution adapter failed', status='unavailable', observations=[],
+                          failureReason=str(error)[:2000])
+        record = dict(executionId='execution-' + co_scientist.digest(dict(researchId=self.state['id'], candidateId=candidate['id']))[:16],
+                      candidateId=candidate['id'], executor='jiuwenswarm-simulated', mode='simulated',
+                      status=result.get('status', 'unavailable'), text=result.get('text', ''),
+                      observations=result.get('observations', []), resultHandle=result.get('resultHandle'),
+                      failureReason=result.get('failureReason'), createdAt=now())
+        candidate['executionResult'] = record
+        candidate.setdefault('stages', {})['execute'] = result
+        self.state.setdefault('executionRecords', []).append(record)
+        self.state['executionRecords'] = self.state['executionRecords'][-100:]
+        if record['status'] != 'succeeded':
+            candidate.setdefault('insightRecords', []).append(dict(
+                id=f"execution-{candidate['id']}-{len(candidate.get('insightRecords', [])) + 1}",
+                sourceCandidateId=candidate['id'], summary=record.get('failureReason') or record['text'],
+                failureModes=[record['failureReason'] or record['status']], createdAt=now(), source='execution'))
+        self.save()
+        return record
+
+    def persist_memory(self):
+        if not self.enabled('memory') or self.state.get('memoryPersistedAt'):
+            return
+        records = []
+        for candidate in self.state.get('nodes', []):
+            if candidate.get('kind') != 'candidate' or candidate.get('score') is None:
+                continue
+            records.append(dict(kind='candidate', objective=self.state['objective'], candidateId=candidate['id'],
+                                hypothesis=candidate['hypothesis'], score=candidate['score'],
+                                insight=(candidate.get('insight') or '')[:1600], sourceResearchId=self.state['id'],
+                                createdAt=now()))
+            execution = candidate.get('executionResult')
+            if execution and execution.get('status') != 'succeeded':
+                records.append(dict(kind='negative_result', objective=self.state['objective'], candidateId=candidate['id'],
+                                    hypothesis=candidate['hypothesis'], status=execution.get('status'),
+                                    failureReason=execution.get('failureReason') or execution.get('text'),
+                                    sourceResearchId=self.state['id'], createdAt=now()))
+        for record in records[-40:]:
+            self.store.append_memory(self.state['projectId'], record)
+        self.state['memoryPersistedAt'] = now()
+        self.state['memoryRecords'] = self.store.read_memory(self.state['projectId'])[-20:]
+        self.save()
 
     def descendant_candidates(self, parent):
         by_parent = {}
@@ -513,6 +791,9 @@ class IdeaTreeEngine:
         high = max(scored, default=10)
         low = min(scored, default=1)
         direction = settings['scoreDirection']
+        preferred = {row['winner'] for row in self.state.get('pairwiseComparisons', []) if row.get('winner')}
+        ranking = {n['id']: index for index, n in enumerate(self.effective_candidates()[:3])
+                   if n['id'] in preferred} if self.enabled('pairwise') and preferred else {}
         choices = []
         for current in self.state['nodes']:
             if current.get('searchStatus', 'active') != 'active' or current['depth'] >= settings['maxDepth']:
@@ -537,7 +818,8 @@ class IdeaTreeEngine:
             uncertainty = 1 / math.sqrt(visits + 1)
             coverage = 1 / (len(current['childrenIds']) + 1)
             learning_need = min(1, unresolved / max(1, 2 * visits))
-            current['priority'] = round(evidence + .25 * uncertainty + .15 * coverage + .2 * learning_need, 4)
+            preference = .08 / (1 + ranking[current['id']]) if current['id'] in ranking else 0
+            current['priority'] = round(evidence + .25 * uncertainty + .15 * coverage + .2 * learning_need + preference, 4)
             choices.append(current)
         root = next((item for item in choices if item['id'] == 'ROOT'), None)
         ranked = sorted((item for item in choices if item['id'] != 'ROOT'), key=lambda item: (-item['priority'], item['id']))
@@ -567,7 +849,7 @@ class IdeaTreeEngine:
             self.state['phase'] = role
             self.state['currentNodeId'] = candidate['id']
             self.save()
-            value = await self.ask(role, payload)
+            value = await self.ask(role, payload, node_id=candidate['id'])
             self.check_stop()
             candidate['stages'][role] = value
             self.save()
@@ -794,6 +1076,11 @@ class IdeaTreeEngine:
                     for proposal in ideas['candidates'][:count]:
                         if proposal['hypothesis'].strip().casefold() in existing:
                             continue
+                        mechanism = ' '.join(sorted(co_scientist.terms(proposal.get('direction') or '')))[:160] if self.enabled('proximity') else ''
+                        match = None
+                        if self.enabled('proximity'):
+                            match = co_scientist.proximity(proposal['hypothesis'], mechanism, (
+                                n for n in s['nodes'] if n['kind'] == 'candidate' and n.get('searchStatus', 'active') == 'active'))
                         parent, path = self.proposal_path(proposal)
                         # Reuse existing direction paths; reserve space for the entire
                         # remaining path and leaf before adding any of its nodes.
@@ -810,6 +1097,13 @@ class IdeaTreeEngine:
                             parent = self.add(parent, label, 'direction')
                         candidate = self.add(parent, proposal['hypothesis'], 'candidate')
                         if candidate:
+                            if self.enabled('proximity'):
+                                candidate['mechanismSignature'] = mechanism
+                                if match:
+                                    candidate['similarTo'] = match
+                                    similarities = s.setdefault('similarityDecisions', [])
+                                    similarities.append(dict(round=s['round'] + 1, hypothesis=proposal['hypothesis'], **match))
+                                    del similarities[:-100]
                             candidate.update(derivedFromCandidateIds=proposal.get('basedOnCandidateIds', []), addressesInsightIds=proposal.get('addressesInsightIds', []), targetedWeakness=proposal.get('targetedWeakness'), explorationType=proposal.get('explorationType', 'explore'))
                             # A parent at the last expandable depth leaves no room for a
                             # direction node, so the candidate attaches directly under it.
@@ -822,6 +1116,12 @@ class IdeaTreeEngine:
                     if not batch:
                         s['reason'] = ideas['reason'] if not ideas['candidates'] else 'No new legal candidate fits the remaining tree limits'
                         break
+                    if self.enabled('scheduler'):
+                        candidates = [self.find(identifier) for identifier in batch]
+                        frontier_ids = {candidate['id'] for candidate in self.effective_candidates()[:3]}
+                        scheduled = schedule_candidates(candidates, frontier_ids)
+                        batch = [task.candidate_id for task in scheduled if task.candidate_id]
+                        self.record_schedule(scheduled, 'candidate_assessment')
                     s['batch'] = batch
                     s['batchCompleted'] = 0
                     s['round'] += 1
@@ -846,6 +1146,22 @@ class IdeaTreeEngine:
                 for result in results:
                     if isinstance(result, BaseException):
                         raise result
+                optional_tasks = schedule_optional(s) if self.enabled('scheduler') else []
+                if optional_tasks:
+                    self.record_schedule(optional_tasks, 'optional')
+                if self.enabled('evidence'):
+                    evidence_ids = [task.candidate_id for task in optional_tasks if task.kind == 'evidence_retrieve']
+                    ordered = evidence_ids or list(s['batch'])
+                    for identifier in ordered:
+                        await self.verify_evidence(self.find(identifier))
+                if self.enabled('pairwise'):
+                    await self.compare_frontier()
+                if self.enabled('execution'):
+                    execution_ids = [task.candidate_id for task in optional_tasks if task.kind == 'execution_validate']
+                    if not execution_ids:
+                        execution_ids = [candidate['id'] for candidate in self.effective_candidates()[:1]]
+                    for identifier in execution_ids[:1]:
+                        await self.execute_candidate(self.find(identifier))
                 for identifier in s['batch']:
                     candidate = self.find(identifier)
                     if candidate.get('cycleComplete'):
@@ -855,9 +1171,12 @@ class IdeaTreeEngine:
                     candidate['cycleComplete'] = True
                     s['batchCompleted'] += 1
                     self.save()
+                if self.enabled('pairwise') or self.enabled('proximity'):
+                    self.update_recommendations()
                 s['batch'] = []
                 self.save()
             s.update(status='completed', phase='complete', reason=s['reason'] or 'Exploration round limit reached')
+            self.persist_memory()
         except Interrupted:
             s.update(status='ended' if self.stop_action == 'end' else 'paused', reason='Ended by user' if self.stop_action == 'end' else 'Paused by user')
         except BudgetReached as error:

@@ -130,6 +130,11 @@ export interface IdeaTreeNode {
   status: IdeaTreeNodeStatus;
   /** The direction a `maxDepth` trim removed; absent when every step fit. */
   trimmedDirection?: string;
+  mechanismSignature?: string;
+  similarTo?: { candidateId: string; similarity: number };
+  /** Available from a full research read. */
+  evidenceReview?: IdeaResearchEvidenceReview;
+  executionStatus?: "succeeded" | "failed" | "timeout" | "cancelled" | "unavailable";
   updatedAt: string;
 }
 
@@ -280,6 +285,7 @@ export interface IdeaTreeRunSettingsSnapshot {
 
 /** Autonomous Python research. These statuses are independent of chat runs. */
 export interface IdeaResearchSettings {
+  coScientist?: import("./runtime-settings.js").IdeaTreeResearchFeatures;
   maxRounds: number;
   candidatesPerRound: number;
   maxSearchRounds: number;
@@ -290,7 +296,34 @@ export interface IdeaResearchSettings {
   pruneScoreGap: number;
   maxTokens?: number | null;
 }
+type IdeaResearchReviewStatus = "reviewed" | "failed" | "budget_skipped";
+export interface IdeaResearchEvidenceReview {
+  status: IdeaResearchReviewStatus | "no_match" | "unavailable";
+  gap?: string;
+  sources?: Array<{ id: string; title: string; url: string; excerpt: string; scope: "abstract" | "excerpt" | "measurement"; hash: string }>;
+  result?: { text: string; outcome: "supported" | "contradicted" | "unresolved"; sourceIds: string[] };
+}
+export interface IdeaResearchPairwiseComparison {
+  a: string;
+  b: string;
+  round: number;
+  winner: string | null;
+  complete?: boolean;
+  ballots: Array<{
+    a: string;
+    b: string;
+    status: IdeaResearchReviewStatus;
+    winner: string | null;
+    result?: { winner: "A" | "B" | "tie"; text: string };
+  }>;
+}
 export interface IdeaResearchActivity {
+  inputHash?: string;
+  promptHash?: string;
+  resultHash?: string;
+  attempts?: number;
+  tokens?: number;
+  usageKnown?: boolean;
   role: string;
   nodeId: string | null;
   round: number;
@@ -305,6 +338,24 @@ export interface IdeaResearchTemplate {
   assessors: Array<{ id: string; label: string }>;
 }
 export interface IdeaResearchState {
+  researchManifest?: {
+    version: number;
+    modelId: string;
+    objectiveHash: string;
+    materialsHash: string;
+    settingsHash: string;
+    templateHash: string;
+    corpusHash: string;
+    createdAt: string;
+  };
+  pairwiseComparisons?: IdeaResearchPairwiseComparison[];
+  /** Ordered advisory shortlist. Original rubric scores remain in the graph. */
+  recommendedCandidateIds?: string[];
+  similarityDecisions?: Array<{ round: number; hypothesis: string; candidateId: string; similarity: number }>;
+  researchFeedback?: Array<{ id: string; type: string; nodeId: string | null; text: string; hardConstraints: string[]; requestedValidation?: string | null; createdBy: string; createdAt: string }>;
+  executionRecords?: Array<{ executionId: string; candidateId: string; executor: string; mode: string; status: "succeeded" | "failed" | "timeout" | "cancelled" | "unavailable"; text: string; observations: string[]; resultHandle?: string | null; failureReason?: string | null; createdAt: string }>;
+  schedulerLog?: Array<{ phase: string; round: number; tasks: Array<{ kind: string; taskId: string; candidateId: string | null; priority: number; reason: string }>; createdAt: string }>;
+  memoryRecords?: Array<Record<string, unknown>>;
   activities?: IdeaResearchActivity[];
   id: string;
   status: "running" | "pausing" | "paused" | "interrupted" | "completed" | "ended" | "budget_exhausted";

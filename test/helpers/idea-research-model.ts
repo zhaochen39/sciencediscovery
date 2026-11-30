@@ -1,9 +1,9 @@
 import { createServer } from "node:http";
 
 /** Only the provider is simulated. The API, Python engine and persistence are real. */
-export async function ideaResearchModel() {
+export async function ideaResearchModel(options: { respond?: (payload: any, system: string) => object | undefined; holdDesign?: boolean } = {}) {
   const requests: Array<{ system: string; payload: any }> = [];
-  let hold = true;
+  let hold = options.holdDesign ?? true;
   let holdAssessments = false;
   const assessmentReleases: Array<() => void> = [];
   let release: (() => void) | undefined;
@@ -49,7 +49,10 @@ export async function ideaResearchModel() {
       await new Promise<void>(resolve => assessmentReleases.push(resolve));
     }
     let answer: object;
-    if (payload.maximumCandidates) {
+    const scripted = options.respond?.(payload, system);
+    if (scripted) {
+      answer = scripted;
+    } else if (payload.maximumCandidates) {
       // Propose under a branch the engine actually selected this round. Only
       // the first round selects ROOT; later rounds hand over existing
       // directions, and a proposal that ignores `selectedParentIds` is

@@ -267,7 +267,7 @@ export function withoutIdeaTreeOverride(overrides: RuntimeSettingsOverrides): Ru
  *  accepts. Anything else is an unknown field: rejected in strict mode so a typo
  *  cannot silently leave the global value in place. */
 const IDEA_TREE_OVERRIDE_FIELDS = [
-  "templateId",
+  "coScientist", "templateId",
   "explorationIntensity",
   "maxDepth",
   "maxNodes",
@@ -290,6 +290,16 @@ export function normalizeIdeaTreeOverride(
     if (unknown) throw new Error(`ideaTreeOverride has an unknown field: ${unknown}`);
   }
   const override: IdeaTreeSettingsOverride = {};
+  if (hasOwn(value, "coScientist")) {
+    const config = value.coScientist;
+    const features = ["audit", "evidence", "pairwise", "proximity", "scheduler", "execution", "memory"] as const;
+    if (!isRecord(config) || Object.keys(config).some(key => !features.some(feature => feature === key && typeof config[key] === "boolean"))) {
+      if (strict) throw new Error("ideaTreeOverride.coScientist must contain valid boolean feature flags");
+    } else {
+      override.coScientist = Object.fromEntries(features.flatMap(feature =>
+        typeof config[feature] === "boolean" ? [[feature, config[feature]]] : []));
+    }
+  }
   if (hasOwn(value, "templateId")) {
     const templateId = value.templateId;
     if (templateId === "scientific-hypothesis-general/v1" || templateId === "water-treatment-materials/v1") {

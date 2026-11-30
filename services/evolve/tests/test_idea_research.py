@@ -30,6 +30,76 @@ class ResearchTests(unittest.IsolatedAsyncioTestCase):
                           reason=None, currentNodeId=None, createdAt=now(), updatedAt=now(), nodes=[node('ROOT', None, 'Goal', 'direction', 0)])
         self.calls = []
 
+    async def test_pairwise_does_not_promote_a_position_biased_choice(self):
+        self.state['settings']['coScientist']['pairwise'] = True
+        for identifier, score in [('leading', 7.5), ('peer', 7.2)]:
+            item = node(identifier, 'ROOT', identifier, 'candidate', 1)
+            item.update(score=score, status='done')
+            self.state['nodes'].append(item)
+
+        async def model(role, payload):
+            self.calls.append((role, payload['A']['hypothesis']))
+            return json.dumps(dict(text='Position-biased fixture', winner='A')), 25
+
+        engine = IdeaTreeEngine(self.state, self.store, {}, model)
+        await engine.compare_frontier()
+        await engine.compare_frontier()
+        engine.update_recommendations()
+        self.assertEqual(self.calls, [('pairwise', 'leading'), ('pairwise', 'peer')])
+        self.assertIsNone(self.state['pairwiseComparisons'][0]['winner'])
+        self.assertEqual(self.state['recommendedCandidateIds'], ['leading', 'peer'])
+
+    async def test_pairwise_resumes_after_a_durable_first_ballot(self):
+        self.state['settings']['coScientist']['pairwise'] = True
+        for identifier, score in [('leading', 7.5), ('peer', 7.2)]:
+            item = node(identifier, 'ROOT', identifier, 'candidate', 1)
+            item.update(score=score, status='done')
+            self.state['nodes'].append(item)
+
+        async def model(role, payload):
+            self.calls.append(payload['A']['hypothesis'])
+            if len(self.calls) == 2:
+                raise Interrupted()
+            winner = 'A' if payload['A']['hypothesis'] == 'peer' else 'B'
+            return json.dumps(dict(text='Prefer the peer', winner=winner)), 25
+
+        with self.assertRaises(Interrupted):
+            await IdeaTreeEngine(self.state, self.store, {}, model).compare_frontier()
+        persisted = self.store.read('p', 's', 'research-test')
+        self.assertEqual(len(persisted['pairwiseComparisons'][0]['ballots']), 1)
+        engine = IdeaTreeEngine(persisted, self.store, {}, model)
+        await engine.compare_frontier()
+        engine.update_recommendations()
+        self.assertEqual(self.calls, ['leading', 'peer', 'peer'])
+        self.assertEqual(persisted['recommendedCandidateIds'], ['peer', 'leading'])
+
+    async def test_optional_reviews_preserve_budget_and_stop(self):
+        self.state['settings']['maxTokens'] = 100_000
+        engine = IdeaTreeEngine(self.state, self.store, {}, self.model)
+        self.assertEqual(await engine.optional_review('evidence', {}, None), {'status': 'budget_skipped'})
+        self.assertEqual(self.state['tokens'], 0)
+        self.assertNotIn('activities', self.state)
+        engine.stop_action = 'pause'
+        with self.assertRaises(Interrupted):
+            await engine.optional_review('evidence', {}, None)
+
+    async def test_evidence_rejects_an_unknown_source_and_preserves_the_rubric(self):
+        item = node('a', 'ROOT', 'Paper recovery after humidity', 'candidate', 1)
+        item.update(score=7.5, status='done', insightRecords=[{'evidenceGaps': ['humidity recovery']}])
+        self.state['nodes'].append(item)
+        self.state['evidenceCorpus'] = [dict(id='given', title='Humidity recovery', excerpt='Paper fixture')]
+
+        async def model(role, payload):
+            self.calls.append(role)
+            return json.dumps(dict(text='Refuted', outcome='contradicted', sourceIds=['invented'])), 10
+
+        engine = IdeaTreeEngine(self.state, self.store, {}, model)
+        await engine.verify_evidence(item)
+        self.assertEqual(self.calls, ['evidence', 'evidence'])
+        self.assertEqual(item['evidenceReview']['status'], 'failed')
+        self.assertEqual(item['score'], 7.5)
+        self.assertNotIn('evidenceFindings', engine.context())
+
     async def test_empty_or_truncated_stage_consumes_the_correction_and_preserves_usage(self):
         # A stage gets one correction, and an empty answer is a content failure like a
         # malformed one, so it takes that correction instead of ending the stage before
