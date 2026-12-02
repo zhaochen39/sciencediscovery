@@ -1126,8 +1126,10 @@ test("a finished search that publishes nothing names its reason in the log", asy
   });
 
   const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
-  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+  // The terminal status is persisted before the publication decision is logged.
+  await waitFor(() => !orchestrator.isRunning(run.id), "the run to wind down");
 
+  assert.equal((await store.readRun(run.id))?.status, "succeeded");
   assert.deepEqual(published, []);
   const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
   assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`));

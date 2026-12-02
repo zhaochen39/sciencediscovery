@@ -18,25 +18,11 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, globSync, r
 import { resolve, join, delimiter } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sourceTestIdentityProblems } from '../../../.ci/source-test-map.mjs';
-import { webUiStEntries } from '../../../.ci/web-ui-st.mjs';
-import { combinationBrowserEntries } from '../../../.ci/combination-browser-evidence.mjs';
 import { collect, execute } from './coordinator.mjs';
 import { createPlan, verifyResults, fileDigest, subplan } from './plan.mjs';
 import { schema } from './tags.mjs';
 import { profiles, slices, nodeSources, nodeExtraSources, pythonProjects, pythonSources, pythonPlugins } from './profiles.mjs';
 import { preflight } from './environment.mjs';
-import {
-  executionConfig,
-  realShards,
-  mockedShards,
-  mockedBatches,
-  mockedExecutionLanes,
-  mockedLocalConcurrency,
-  mockedSlotEnvironment,
-} from './execution.mjs';
-import { isProviderFaultOnlyWorkerFailure } from './provider-fault.mjs';
-import { retryableCaseFailures, retryFailed, retryReportMissing, shouldRetryFailedCases } from './retry.mjs';
-import { batchLaunchConfig, batchLaunchEnvironment, isolatedRetryConfig, runIsolatedRetry } from './retry-runner.mjs';
 import { checks } from './checks.mjs';
 import { planGroups, schedule, utWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
 import { startSwarm, withoutSwarm } from './swarm.mjs';
@@ -201,9 +187,7 @@ export function nodeSourcesForCategories(categories, repositoryRoot = root) {
 }
 
 export async function main(args=process.argv.slice(2)) {
-  const action=args.shift()??'run';let slice,output,profileName='pr',coverage=false,backend,shard,targetArch;const query={};
-  let webUiSt = process.env.CI_WEB_UI_ST_SPECS;
-  let combinationBrowser = false;
+  const action=args.shift()??'run';let slice,output,profileName='pr',coverage=false,targetArch;const query={};
   while(args.length){
     const flag=args.shift();
     // pnpm versions differ on whether the conventional separator is stripped,
@@ -213,10 +197,6 @@ export async function main(args=process.argv.slice(2)) {
     else if(flag==='--profile')profileName=args.shift();
     else if(flag==='--output')output=args.shift();
     else if(flag==='--coverage')coverage=true;
-    else if(flag==='--web-ui-st')webUiSt='all';
-    else if(flag==='--combination-browser')combinationBrowser=true;
-    else if(flag==='--backend')backend=args.shift();
-    else if(flag==='--shard')shard=args.shift();
     else if(flag==='--target-arch'){
       targetArch=args.shift();
       if(!['amd64','arm64'].includes(targetArch))throw new Error('Invalid --target-arch; use amd64 or arm64');
@@ -231,11 +211,10 @@ export async function main(args=process.argv.slice(2)) {
   const dimensions=Object.keys(query);
   if(action==='policy')return showPolicies();
   const profile=profiles[profileName];
-  const execution=executionConfig(process.env,backend);
   if(!profile)throw new Error(`Unknown profile: ${profileName}; known are ${Object.keys(profiles).join(', ')}`);
   if(dimensions.length&&(slice!==undefined||profileName!=='pr'))throw new Error('--profile and --slice name a part of a CI policy; a tag query builds its own selector. Use one or the other');
   slice??='shared';
-  if(!['run','list','prepare'].includes(action)||!(slice in slices))throw new Error(`Usage: test:run|test:list|policy [--profile ${Object.keys(profiles).join('|')}] [--slice ut|st|e2e] [--${Object.keys(schema.groups).join(' V] [--')} V] [--output DIR] [--coverage]`);
+  if(!['run','list','prepare'].includes(action)||!['shared','l1','ut','st'].includes(slice))throw new Error(`Usage: test:run|test:list|policy [--profile ${Object.keys(profiles).join('|')}] [--slice l1|ut|st] [--${Object.keys(schema.groups).join(' V] [--')} V] [--output DIR] [--coverage]`);
   // Under CI the layer entry point owns `<CI_RESULTS_DIR>/<layer>/run.log` and
   // its own summary; the frozen plan and its evidence go beside them, not over them.
   const label=resultsLabel(slice,dimensions.length>0);
@@ -253,20 +232,12 @@ export async function main(args=process.argv.slice(2)) {
     // Benchmark checks select their own Python via SCIENCE_RESEARCH_PYTHON.
     SCIENCE_TEST_PYTHON:process.env.SCIENCE_TEST_PYTHON||python('gateway'),
     SCIENCE_DISCOVERY_DATA_DIR:join(outputDir,'runtime'),SCIENCE_AGENT_DATA_DIR:join(outputDir,'runtime')};
-  // Collection scope follows the categories asked for, whichever way they were
-  // asked: a query for `--category e2e` needs Chromium and not the Python
-  // virtualenvs, exactly as `--slice e2e` does.
   const light=slice==='l1'||profileName==='l1';
   const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):1;
-  const categories=query.category??(light?['ut']:slice==='shared'?['ut','st','e2e']:[slice === 'e2e-real' ? 'e2e' : slice]);
-  const needUT=!light&&categories.includes('ut'), needPW=categories.includes('e2e');
-  env.CI_E2E_BACKEND=execution.backend;
-  // The E2E group can split preparation from execution: a host installs
-  // everything and hands the workspace over, and this half only runs.
-  const prepared=process.env.CI_E2E_PREPARED==='1';
-  const prepareOnly=action==='prepare' || process.env.CI_E2E_PREPARE_ONLY==='1';
-  if(prepared && process.env.CI_E2E_PREPARE_ONLY==='1')throw new Error('CI_E2E_PREPARE_ONLY and CI_E2E_PREPARED are mutually exclusive');
-  if(action!=='list' && !prepared) {
+  const categories=query.category??(light?['ut']:slice==='shared'?['ut','st']:[slice]);
+  const needUT=!light&&categories.includes('ut');
+  const prepareOnly=action==='prepare';
+  if(action!=='list' && !prepareOnly) {
     const steps=[['pnpm',['install','--frozen-lockfile']],...(!light?[['pnpm',['build']]]:[])];
     // A step may carry environment overrides as a third element; they merge
     // over the run-wide `env`.
@@ -280,7 +251,6 @@ export async function main(args=process.argv.slice(2)) {
     // The same compiler over the same sources, with maps beside the output, so
     // code a test reaches through `dist/` is credited to the file it came from.
     if(coverage){const sourceMaps=coverageSourceMapStep();if(sourceMaps)steps.push(sourceMaps);}
-    if(needPW)steps.push(['node',['test/sync-e2e.mjs','--write']],['npm',['ci','--prefix','.e2e']],['.e2e/node_modules/.bin/playwright',['install','chromium']]);
     for(let i=0;i<steps.length;i++){const [cmd,argv,stepEnv]=steps[i];console.log(`Prepare: ${cmd} ${argv.join(' ')}`);if(await run(cmd,argv,{...env,...stepEnv},join(outputDir,`prepare-${i}.log`)))throw new Error(`PREPARATION_FAILED: inspect ${join(outputDir,`prepare-${i}.log`)}`);}
   }
   if(prepareOnly){console.log(`Prepared ${slice}; no test was collected or executed here.`);return 0;}
@@ -292,12 +262,6 @@ export async function main(args=process.argv.slice(2)) {
     const dir=join(outputDir,`collect-${project}`);mkdirSync(dir,{recursive:true});
     const sources=[...globSync(pythonSources(project),{cwd:root})].sort();
     catalog.push(...collect({root,files:sources,outputDir:dir,python:python(project),pytestPlugins:pythonPlugins[project]??[],env:projectEnv(env,project)}));
-  }
-  if(needPW){
-    const destination=join(outputDir,'playwright-catalog.json');rmSync(destination,{force:true});
-    const code=await run('.e2e/node_modules/.bin/playwright',['test','--config','.e2e/playwright.config.ts','--list','--reporter','./test/support/tagged/playwright-reporter.mjs'],{...env,SCIENCE_TAG_PW_CATALOG:destination},join(outputDir,'playwright-collect.log'));
-    if(code||!existsSync(destination))throw new Error('PLAYWRIGHT_COLLECTION_FAILED');
-    catalog.push(...JSON.parse(readFileSync(destination)).catalog);
   }
   if (!light) {
     const problems = await sourceTestIdentityProblems(root, catalog, categories);
@@ -317,30 +281,7 @@ export async function main(args=process.argv.slice(2)) {
   const targets=dimensions.length
     ?(requestedOs??[profile.targets[0].os]).flatMap(os=>(requestedArch??[profile.targets[0].arch]).map(arch=>({os,arch})))
     :profile.targets.map(t=>targetArch?{...t,arch:targetArch}:t);
-  let plan=createPlan(catalog,{revision,selector:selector||'',targets,execution,...(dimensions.length?{}:{profile:profileName})});
-  if(needPW){
-    // Pin the evaluator/input implementation independently of the candidate
-    // product SHA so stored scores identify their judge/rubric version.
-    const sources=[...globSync(['test/benchmarks/**/*.py','test/benchmarks/**/*.json','test/benchmarks/**/*.ts','test/benchmarks/**/*.mjs','test/helpers/*result.mjs','test/helpers/real-delivery.*','test/biomnibench-da-swarm.spec.ts','.ci/biomni-gate.mjs'],{cwd:root})].sort();
-    const evaluatorRevision=fileDigest(sources.map(p=>p+'\n'+fileDigest(readFileSync(join(root,p)))).join('\n'));
-    plan=subplan({...plan,evaluatorRevision},plan.entries);
-  }
-  if (combinationBrowser) {
-    if (slice !== 'e2e' || (webUiSt && webUiSt !== 'none')) throw new Error('--combination-browser requires the mocked e2e slice');
-    plan = subplan({ ...plan, suite: 'combination-browser' }, await combinationBrowserEntries(plan.entries));
-  }
-  if (slice === 'e2e' && webUiSt && webUiSt !== 'none') {
-    plan = subplan({ ...plan, suite: 'web-ui-st' }, webUiStEntries(plan.entries, webUiSt));
-  }
-  let selectedShard;
-  if (slice === 'e2e') mockedShards(plan); // Reject unclassified cases even in a serial local run.
-  if(shard){
-    if(!['e2e','e2e-real'].includes(slice))throw new Error('--shard requires --slice e2e or e2e-real');
-    const selected=(slice==='e2e' ? mockedShards(plan) : realShards(plan)).find(s=>s.name===shard);
-    if(!selected)throw new Error(`Unknown ${slice} shard: ${shard}`);
-    selectedShard=selected;
-    plan=subplan(plan,plan.entries.filter(e=>selected.keys.includes(e.key)));
-  }
+  let plan=createPlan(catalog,{revision,selector:selector||'',targets,...(dimensions.length?{}:{profile:profileName})});
   json(join(outputDir,'catalog.json'),catalog);json(join(outputDir,'plan.json'),plan);
   const asked=dimensions.length?`query ${dimensions.map(g=>`--${g} ${query[g].join(' --'+g+' ')}`).join(' ')}`:`profile ${profileName}, slice ${slice}`;
   console.log(`Frozen ${plan.entries.length} identities for ${asked}`);
@@ -361,7 +302,6 @@ export async function main(args=process.argv.slice(2)) {
   // What this run owes the artifact: one lcov per Node worker process it ran,
   // which is two for a file whose `swarm:required` tests run apart from the rest.
   const owed={node:0};
-  const retryHistory=[];
   if(checked.ok){
     const groups=planGroups(plan.entries);
     let peakWorkers=0;
@@ -422,144 +362,8 @@ export async function main(args=process.argv.slice(2)) {
       const [command,...argv]=entry.command;const code=await run(command,argv,isolated,join(outputDir,entry.id.replaceAll(':','-')+'.log'));
       results.push({key:entry.key,outcome:code?'FAIL':'PASS',actualTarget:entry.target});
     }
-    const lanes=[];
-    if(slice==='e2e'){
-      // The local unsharded entry point still owes the same isolation contract
-      // as the CI matrix. The standard-config job also has separate fresh and
-      // global execution batches because Playwright owns file collection order;
-      // a dedicated first stack is the enforceable pristine-library boundary.
-      // When CI_E2E_LOCAL_CONCURRENCY is 2 or more (standard-config/standard-journeys),
-      // independent spec-file subsets run on disjoint local stacks in parallel.
-      const localConcurrency=mockedLocalConcurrency(process.env.CI_E2E_LOCAL_CONCURRENCY??'1');
-      lanes.push(...mockedExecutionLanes(plan,localConcurrency));
-      if(lanes.length>1){
-        console.log(`Mocked E2E lanes: ${lanes.length} concurrent isolated stacks (${lanes.map((lane,slot)=>`slot-${slot}:${lane.map(b=>`${b.key}(${b.entries.length})`).join('+')}`).join(', ')})`);
-      }
-    } else {
-      const batches=new Map();
-      for(const entry of plan.entries.filter(e=>e.runner==='playwright')) {
-        const group=entry.tags.includes('model:real')?'real':'mocked';
-        const fixture=entry.tags.find(tag=>tag.startsWith('fixture:'))?.split(':')[1]??'standard';
-        const key=`${group}-${fixture}`;
-        const batch=batches.get(key)??{group,fixture,key,entries:[],checks:[]};batch.entries.push(entry);batches.set(key,batch);
-      }
-      if(batches.size)lanes.push([...batches.values()]);
-    }
-    const runtimeBase=resolve(root,process.env.CI_RUNTIME_DIR??join(outputDir,'e2e-runtime'));
-    const swarmStartLock=lanes.length>1?join(runtimeBase,'.jiuwenswarm-start.lock'):undefined;
-    // One browser run of one batch. run-e2e.sh keeps writing its stack log,
-    // journey reports and Playwright output where every reader already looks
-    // for them — `<results>/e2e/` — while the frozen plan and its accounting
-    // stay in this slice's own directory beside them. Every attempt keeps its
-    // own evidence directory, so a retry never erases the attempt it repeats.
-    const browserRun=async(batch,planPath,reportPath,instance,slot=0)=>{
-      const slotEnv=lanes.length>1
-        ? mockedSlotEnvironment(slot,{swarmStartLock,viteCacheDir:join(runtimeBase,batch.key,'vite-cache')})
-        : {};
-      const code=await run('bash',['.ci/run-e2e.sh',batch.group],{...env,...slotEnv,CI_E2E_PREPARED:'1',CI_E2E_BROWSERS_DIR:env.PLAYWRIGHT_BROWSERS_PATH,
-        CI_RESULTS_DIR:join(process.env.CI_RESULTS_DIR?resolve(process.env.CI_RESULTS_DIR):outputDir,instance),
-        CI_RUNTIME_DIR:join(runtimeBase,batch.key),
-        ...batchLaunchEnvironment(batchLaunchConfig(batch, slice)),JIUWENSWARM_INSTANCE:`sd-e2e-${instance}`,
-        SCIENCE_TAG_PLAN:planPath,SCIENCE_TAG_PW_REPORT:reportPath},join(outputDir,`e2e-${instance}-driver.log`),root,{echo:true});
-      return {code,data:existsSync(reportPath)?JSON.parse(readFileSync(reportPath)):undefined};
-    };
-    const laneOutcomes=await Promise.all(lanes.map(async(lane,slot)=>{
-      const settled=[];
-      for(const batch of lane){
-        const key=batch.key;
-        const report=join(outputDir,`playwright-${key}-results.json`);rmSync(report,{force:true});
-        const batchPlan=join(outputDir,`playwright-${key}-plan.json`);json(batchPlan,subplan(plan,batch.entries));
-        const first=await browserRun(batch,batchPlan,report,key,slot);
-        settled.push({key,batch,first});
-      }
-      return settled;
-    }));
-    for(const {key,batch,first} of laneOutcomes.flat()){
-      let batchResults=first.data?.results??[];
-      // Only daily and release profiles retry failed cases. Merge and PR gates
-      // keep their first failure as the final result.
-      const retryEnabled = shouldRetryFailedCases(profileName);
-      const failed = retryEnabled ? retryableCaseFailures(batchResults) : [];
-      const repeatEntries = failed.map(r => batch.entries.find(e => e.key === r.key)).filter(Boolean);
-      let repeated = new Map();
-      let retryReport;
-      if (repeatEntries.length) {
-        const repeatPlan=join(outputDir,`playwright-${key}-retry-plan.json`);json(repeatPlan,subplan(plan,repeatEntries));
-        const repeatReport=join(outputDir,`playwright-${key}-retry-results.json`);rmSync(repeatReport,{force:true});
-        console.log(`Repeating ${repeatEntries.length} failed case(s): ${repeatEntries.map(e => e.id).join(', ')}`);
-        const retryInstance = `${key}-retry`;
-        const retryResultsPath = join(
-          process.env.CI_RESULTS_DIR ? resolve(process.env.CI_RESULTS_DIR) : outputDir,
-          retryInstance,
-        );
-        const retryLogPath = join(outputDir, `e2e-${retryInstance}-driver.log`);
-        const retryCode = await runIsolatedRetry(isolatedRetryConfig({
-          repositoryRoot: root,
-          outputDir,
-          resultsPath: retryResultsPath,
-          planPath: repeatPlan,
-          reportPath: repeatReport,
-          logPath: retryLogPath,
-          instance: retryInstance,
-          batch,
-          backend: execution.backend,
-          slice,
-        }));
-        const again = {
-          code: retryCode,
-          data: existsSync(repeatReport) ? JSON.parse(readFileSync(repeatReport)) : undefined,
-        };
-        retryReport=again.data;
-        if(!again.data) errors.push(again.code!==0 ? retryFailed(again.code) : retryReportMissing);
-        else if(again.code!==0) errors.push(retryFailed(again.code));
-        repeated=new Map((again.data?.results??[]).map(r=>[r.key,r]));
-        if(again.data?.errors?.length) console.log(`Case retry reported: ${again.data.errors.join('; ')}`);
-        for (const firstAttempt of failed) {
-          const secondAttempt = repeated.get(firstAttempt.key);
-          const recovered = secondAttempt?.outcome === 'PASS';
-          retryHistory.push({
-            key: firstAttempt.key,
-            firstOutcome: firstAttempt.outcome,
-            ...(firstAttempt.providerFault ? { firstProviderFault: firstAttempt.providerFault } : {}),
-            secondOutcome: secondAttempt?.outcome ?? null,
-            recovered,
-            passed_after_retry: recovered,
-          });
-        }
-        batchResults=batchResults.map(r => {
-          const secondAttempt=repeated.get(r.key);
-          if (!secondAttempt) return r;
-          return {
-            ...secondAttempt,
-            retriedAfterRetry: true,
-            ...(r.providerFault ? { retriedAfterProviderFault: true } : {}),
-            passed_after_retry: secondAttempt.outcome === 'PASS',
-            firstAttempt: {
-              outcome: r.outcome,
-              ...(r.providerFault ? { providerFault: r.providerFault } : {}),
-              ...(typeof r.durationMs === 'number' ? { durationMs: r.durationMs } : {}),
-            },
-          };
-        });
-      }
-      const firstFailureKeys=new Set(failed.map(r => r.key));
-      const recoveredKeys=new Set(retryHistory.filter(r => r.recovered).map(r => r.key));
-      const firstFailuresRecovered=firstFailureKeys.size > 0
-        && [...firstFailureKeys].every(key => recoveredKeys.has(key));
-      if(first.data) errors.push(...first.data.errors);
-      if(!first.data) errors.push('PLAYWRIGHT_REPORT_MISSING');
-      const firstWorkerFailureRecovered=first.code !== 0
-        && firstFailureKeys.size > 0
-        && firstFailuresRecovered
-        && retryReport !== undefined
-        && !(first.data?.errors?.length);
-      const providerFaultOnlyWorkerFailure = isProviderFaultOnlyWorkerFailure(first.code, first.data?.results);
-      if(first.code&&!firstWorkerFailureRecovered&&!providerFaultOnlyWorkerFailure)errors.push(`PLAYWRIGHT_WORKER_FAILED: ${first.code}`);
-      results.push(...batchResults);
-    }
   }
   const summary=verifyResults(plan,results,errors);
-  summary.retryHistory=retryHistory;
   json(join(outputDir,'summary.json'),summary);
   if(coverage){
     const python=await pythonCoverage(coverageDir,recording,env,outputDir);

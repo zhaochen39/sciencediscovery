@@ -60,7 +60,7 @@ Custom access reuses the Registry, Catalog, Broker, and Node MCP client. It does
 | `mcp/oauth.ts` | OAuth discovery, authorization, credential storage, refresh, and invalidation |
 | `mcp/node-client.ts` | STDIO / HTTP / SSE connections, discovery, and protocol calls |
 
-Frontend files are under `apps/web/src/`; HTTP and MCP backend files are under `services/api/src/`. Shared configuration and result types live in `packages/schema/src/custom-mcp.ts`.
+Frontend files are under `apps/desktop/src/`; HTTP and MCP backend files are under `services/api/src/`. Shared configuration and result types live in `packages/schema/src/custom-mcp.ts`.
 
 ```text
 Save -> CustomMcpServers -> encrypted file + Registry -> Catalog discovery
@@ -248,7 +248,7 @@ Custom access additionally requires coverage of:
 - OAuth callback replay, expiry, cancellation, refresh, and configuration changes.
 - Both env and header secret editing: unchanged preservation, blocked rename, successful re-entry, restoring the original name, and explicit clearing.
 
-Existing custom MCP test entry points are `services/api/src/mcp/custom-servers.test.ts`, `oauth.test.ts`, `node-client.test.ts`, `apps/web/tests/McpSecretFields.test.tsx`, and `test/journey-custom-mcp.spec.ts`, `journey-mcp-oauth.spec.ts`, `journey-mcp-secret-edit.spec.ts`.
+Existing custom MCP test entry points are `services/api/src/mcp/custom-servers.test.ts`, `oauth.test.ts`, `node-client.test.ts`, `apps/desktop/tests/McpSecretFields.test.tsx`, and `apps/desktop/e2e/mcp-controls.spec.ts`, `apps/desktop/e2e/mcp-catalog.spec.ts`, `apps/desktop/e2e/mcp-import.spec.ts`.
 
 Local fixtures validate protocol and product behavior, not interoperability with every real third-party service. Real-provider smoke tests remain outside default offline unit tests.
 

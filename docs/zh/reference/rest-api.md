@@ -1,6 +1,6 @@
 # REST API 参考
 
-本页记录当前 Web UI 使用的关键 HTTP 接口，内容来自 `services/api/src/http/index.ts` 与 `packages/schema/src/` 的类型。接口当前没有版本前缀或独立稳定性承诺；仓库内路由和共享 schema 是事实源。面向外部集成时，应固定所使用的 ScienceDiscovery 提交或 Release，并在升级时重新核对。
+本页记录当前 Desktop 客户端 使用的关键 HTTP 接口，内容来自 `services/api/src/http/index.ts` 与 `packages/schema/src/` 的类型。接口当前没有版本前缀或独立稳定性承诺；仓库内路由和共享 schema 是事实源。面向外部集成时，应固定所使用的 ScienceDiscovery 提交或 Release，并在升级时重新核对。
 
 ## 地址、认证与通用响应
 

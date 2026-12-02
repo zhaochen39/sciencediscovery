@@ -11,12 +11,11 @@
 | --- | --- |
 | `packages/operational-logging` | 共享契约：payload 构建、脱敏、回执码、端点常量、校验、图片校验；`feedback-client` 子路径还共享两端的草稿/历史存储、打开钩子和提交请求 |
 | `packages/feedback-worker` | Cloudflare Worker：KV 去重/限流/护栏、Origin 白名单、CORS，中转成私有 GitHub issue，并把截图写入仓库 |
-| `apps/web` | **Linux Web 端**（旧界面，改指 `apps/web/dist` 时加载） |
 | `apps/desktop` | **桌面端**新工作台（默认根路径 `apps/desktop/dist`，也是打包 renderer 载荷） |
 | `application`（sd-shell） | Electron 外壳，拉起后端栈并加载 UI |
 | `services/launcher` | 后端栈入口，4310 服务 UI、4410 服务控制 API |
 
-> `apps/desktop` 是默认前端：API 的 `SCIENCE_AGENT_WEB_DIR` 默认 `apps/desktop/dist`，打包后的桌面端也在 `application/src/bootstrap.ts` 显式指向它；改指 `apps/web/dist` 仍可加载旧 Web 界面。两端反馈功能均已实现。
+> `apps/desktop` 是默认前端：API 的 `SCIENCE_AGENT_WEB_DIR` 默认 `apps/desktop/dist`，打包后的桌面端也在 `application/src/bootstrap.ts` 显式指向它；API 与打包的桌面端都使用同一份 Desktop 静态资源。
 
 > **限额是近似值。** 去重、IP 小时限流、installId 日限流和每日 issue 配额都建立在 KV 的 `get` → 判断 → `put` 之上，KV 没有原子的条件写入，并发请求可能同时通过检查而略微超出阈值。当前量级下可以接受；若将来需要严格限额，应改用 Durable Object 承载计数。
 
@@ -115,7 +114,7 @@
 
 ## 三、本地点验
 
-### Web 端（Linux）
+### Desktop 端
 
 1. 起后端：
 
@@ -129,7 +128,7 @@
 2. 起前端（另开终端）：
 
    ```powershell
-   pnpm --filter @sciencediscovery/web dev
+   pnpm --filter @sciencediscovery/desktop dev
    # 浏览器开 http://localhost:5173（/api、/health 已代理到 4310）
    ```
 
@@ -171,7 +170,7 @@ pnpm start        # = node scripts/build.mjs && electron .
 
 | 端口 | 服务 |
 | --- | --- |
-| 4310 | Web UI（adapter） |
+| 4310 | Desktop 静态资源与 adapter |
 | 4311 | runner |
 | 4410 | 控制 API（health + Bearer） |
 | 4313 | evolve |

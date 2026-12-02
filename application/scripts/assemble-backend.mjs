@@ -129,7 +129,7 @@ for (const p of [
   join(repo, "services", "api", "dist", "server.js"),
   join(repo, "services", "runner", "dist", "server.js"),
   join(repo, "services", "paper", "paper_worker.py"),
-  join(repo, "apps", "web", "dist"),
+  join(repo, "apps", "desktop", "dist", "index.html"),
   join(repo, "skills"),
   join(repo, "extensions_config.json"),
   join(data, "scientific-envs", "bin", dialect.micromambaName),
@@ -495,7 +495,6 @@ const copySet = [
   // the repo root — ship that (paper's old per-service lock is gone).
   { src: join(repo, "uv.lock"), dest: join(backendOut, "uv.lock") },
   { src: join(repo, "pyproject.toml"), dest: join(backendOut, "pyproject.toml") },
-  { src: join(repo, "apps", "web", "dist"), dest: join(backendOut, "apps", "web", "dist") },
   { src: join(repo, "apps", "desktop", "dist"), dest: join(backendOut, "apps", "desktop", "dist") },
   { src: join(repo, "skills"), dest: join(backendOut, "skills") },
   { src: join(repo, "extensions_config.json"), dest: join(backendOut, "extensions_config.json") },
@@ -550,7 +549,7 @@ for (const name of ["gateway", "memory-graph", "evolve", "adapter"]) {
     filter: svcFilter,
   });
 }
-say("copying backend static tree (scripts/api/runner/paper/sidecars/web/skills)");
+say("copying backend static tree (scripts/api/runner/paper/sidecars/desktop/skills)");
 for (const { src, dest } of copySet) {
   await mkdir(dirname(dest), { recursive: true });
   await cp(src, dest, { recursive: true, force: true });
@@ -1188,6 +1187,7 @@ const requiredFiles = [
   join(jwPayload, ".venv", dialect.venvBin, dialect.family === "darwin" ? "jiuwenswarm-start" : "jiuwenswarm-start.exe"),
   join(out, "backend", "services", "api", "dist", "server.js"),
   join(out, "backend", "services", "runner", "dist", "server.js"),
+  join(out, "backend", "apps", "desktop", "dist", "index.html"),
   join(out, "envs-template", "sd-services", ...dialect.sitePackages(PYTHON_MINOR).split("/"), "_editable_impl_sciencediscovery_gateway.pth"),
   join(out, "micromamba", dialect.micromambaName),
   join(out, "python", ...dialect.bundledBasePythonPath.split("/")),

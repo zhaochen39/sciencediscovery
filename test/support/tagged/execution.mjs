@@ -20,7 +20,7 @@ export function executionConfig(env = process.env, backend = env.CI_E2E_BACKEND 
 // receive an isolated job. The source plan, never a workflow case list, owns
 // this partition. Even a quarantined required case gets a worker and a verdict.
 export function biomniCase(entry) {
-  if (entry.source !== 'test/biomnibench-da-swarm.spec.ts') return undefined;
+  if (!['apps/desktop/e2e-real/biomnibench-da.real.spec.ts', 'test/biomnibench-da-swarm.spec.ts'].includes(entry.source)) return undefined;
   const id = decodeURIComponent(entry.id).match(/BiomniBench-(da-\d+-\d+)\b/)?.[1];
   if (!id) throw new Error('INVALID_BIOMNI_CASE_IDENTITY');
   return id;

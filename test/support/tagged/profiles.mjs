@@ -68,7 +68,7 @@ export const shared = profiles.pr;
 
 /**
  * The slices CI schedules as separate jobs. `category` is single-valued and
- * required, so `ut`, `st` and `e2e` partition the shared plan: their union is
+ * required, so `ut` and `st` partition the shared plan: their union is
  * `pnpm test:shared` exactly, with nothing selected twice and nothing dropped.
  */
 export const slices = Object.freeze({
@@ -76,8 +76,6 @@ export const slices = Object.freeze({
   l1: 'tier:l1',
   ut: 'category:ut and not tier:l1',
   st: 'category:st and not tier:l1',
-  e2e: 'category:e2e and not model:real and not tier:l1',
-  'e2e-real': 'category:e2e and model:real',
 });
 
 /**
@@ -90,7 +88,6 @@ export const slices = Object.freeze({
 export const nodeSources = Object.freeze([
   '.ci/*.test.mjs',
   'apps/desktop/tests/**/*.test.*',
-  'apps/web/tests/**/*.test.*',
   'config/test/*.test.mjs',
   'packages/*/src/**/*.test.ts',
   'scripts/*.test.mjs',

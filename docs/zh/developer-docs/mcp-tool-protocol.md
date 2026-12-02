@@ -99,7 +99,7 @@ MCP 只产生 Record、Citation、ArtifactCandidate、Warning 和结构化数据
 | `mcp/oauth.ts` | OAuth 发现、授权、凭据保存、刷新与失效处理 |
 | `mcp/node-client.ts` | STDIO / HTTP / SSE 连接、工具发现与协议调用 |
 
-前端文件位于 `apps/web/src/`，HTTP 和 MCP 后端文件位于 `services/api/src/`；共享配置与返回类型位于 `packages/schema/src/custom-mcp.ts`。
+前端文件位于 `apps/desktop/src/`，HTTP 和 MCP 后端文件位于 `services/api/src/`；共享配置与返回类型位于 `packages/schema/src/custom-mcp.ts`。
 
 ```text
 保存配置 -> CustomMcpServers -> 加密文件 + Registry -> Catalog 工具发现
@@ -459,7 +459,7 @@ Node 集成测试必须验证：
 - OAuth 回调重放、过期、取消、刷新及配置变化；
 - env 与 header 秘密编辑的未改保留、改名拦截、重填成功、恢复原名和明确清空。
 
-现有自定义 MCP 测试入口：`services/api/src/mcp/custom-servers.test.ts`、`oauth.test.ts`、`node-client.test.ts`，`apps/web/tests/McpSecretFields.test.tsx`，以及 `test/journey-custom-mcp.spec.ts`、`journey-mcp-oauth.spec.ts`、`journey-mcp-secret-edit.spec.ts`。
+现有自定义 MCP 测试入口：`services/api/src/mcp/custom-servers.test.ts`、`oauth.test.ts`、`node-client.test.ts`，`apps/desktop/tests/McpSecretFields.test.tsx`，以及 `apps/desktop/e2e/mcp-controls.spec.ts`、`apps/desktop/e2e/mcp-catalog.spec.ts`、`apps/desktop/e2e/mcp-import.spec.ts`。
 
 本地 Fixture 验证协议和产品行为，不替代真实第三方服务的联调验证。真实供应商 Smoke Test 单独运行，不进入默认离线单元测试。
 

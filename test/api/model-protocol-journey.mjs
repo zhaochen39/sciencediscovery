@@ -43,10 +43,8 @@ const provider = await protocolProvider('all', { usage: 'missing' });
 const steps = [];
 let logs = '', origin, outcome = 'FAIL';
 const redact = value => String(value).replaceAll(token, '[redacted]').replaceAll(process.cwd(), '<worktree>');
-// The opt-in browser step drives the web UI; the API's default static
-// directory is the desktop bundle, so pin this owned stack to the web build.
 const child = spawn(process.execPath, ['services/api/dist/server.js'], { stdio: ['ignore', 'pipe', 'pipe'], env: {
-  PATH: process.env.PATH, SCIENCE_AGENT_PORT: '0', SCIENCE_AGENT_HOST: '127.0.0.1', SCIENCE_AGENT_DATA_DIR: resolve(root, 'data'), SCIENCE_AGENT_WEB_DIR: 'apps/web/dist',
+  PATH: process.env.PATH, SCIENCE_AGENT_PORT: '0', SCIENCE_AGENT_HOST: '127.0.0.1', SCIENCE_AGENT_DATA_DIR: resolve(root, 'data'), SCIENCE_AGENT_WEB_DIR: 'apps/desktop/dist',
   SCIENCE_AGENT_AUTH_TOKEN: token, SCIENCE_AGENT_RUNNER_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_MODEL_CATALOG_PATH: resolve(root, 'absent-catalog'),
   SCIENTIFIC_ENVS: '0', SCIENCE_AGENT_NPU_BROKER: '0', SCIENCE_AGENT_MEMORY_GRAPH_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_EVOLVE_URL: 'http://127.0.0.1:1',
 } });
@@ -99,12 +97,6 @@ try {
       return 'Two Agent runs completed and visible reply retained';
     });
   }
-  if (process.argv.includes('--browser')) await step('5. Browser consent and matrix journey', 'Consent, capability details and responsive layouts pass through the shipped UI', async () => {
-    const browser = spawn('npm', ['run', 'test:mocked', '--', 'journey-model-compatibility.spec.ts', '--workers=1'], { cwd: resolve('.e2e'), env: { PATH: process.env.PATH, E2E_OUTPUT_DIR: resolve(root, 'test-results'), E2E_HTML_REPORT: resolve(root, 'playwright-report'), E2E_JOURNEY_REPORTS: resolve(root, 'journey-reports'), E2E_BASE_URL: origin, E2E_API_TOKEN: token, NODE_OPTIONS: '--max-old-space-size=768' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = ''; for (const stream of [browser.stdout, browser.stderr]) stream.on('data', chunk => { output += redact(chunk); });
-    const exit = await new Promise(r => browser.once('close', r)); await writeFile(resolve(root, 'browser.log'), output);
-    assert.equal(exit, 0, output); return 'Pinned browser journey passed';
-  });
   outcome = 'PASS';
 } finally {
   await writeFile(resolve(root, 'report.md'), `# Model protocol API journey: ${outcome}\n\nSHA: ${sha}\n\n${steps.map(s => `- ${s.name}: ${s.status}\n  Expected: ${s.expected}\n  Actual: ${s.actual}`).join('\n')}\n`);

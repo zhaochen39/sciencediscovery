@@ -239,7 +239,7 @@ Historical Session profiles are not injected. Select cwd and environment on ever
 
 ## 8. Real-model Runner recovery E2E
 
-[`test/journey-runner-recovery-real.spec.ts`](../../../test/journey-runner-recovery-real.spec.ts)
+[`apps/desktop/e2e-real/runner.real.spec.ts`](../../../apps/desktop/e2e-real/runner.real.spec.ts)
 contains two `tier:l3` real-model journeys. The existing merge-queue `merge`
 profile selects both into the serialized basic worker; daily and release inherit
 them. Ordinary PR L2 does not make these paid model calls.
@@ -265,7 +265,7 @@ Run against an isolated prepared stack with `E2E_API_TOKEN`, `E2E_BASE_URL`
 
 ```bash
 cd .e2e
-E2E_REAL=1 npx playwright test ../test/journey-runner-recovery-real.spec.ts --project=real
+E2E_REAL=1 npx playwright test ../apps/desktop/e2e-real/runner.real.spec.ts --project=real
 ```
 
 Each case has a four-minute deadline and no automatic retry. The standard journey

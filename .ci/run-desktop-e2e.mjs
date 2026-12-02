@@ -42,6 +42,9 @@ async function run() {
   const config = resolve(`apps/desktop/e2e${mode === "real" ? "-real" : ""}/playwright.config.ts`);
   const args = [cli, "test", "--config", config, "--output", resolve(resultDir, "test-results")];
   if (mode === "ui-st") args.push("--grep", "@ui-st");
+  if (mode === "real" && process.env.CI_DESKTOP_GREP?.trim()) {
+    args.push("--grep", process.env.CI_DESKTOP_GREP.trim());
+  }
   const playwright = (output, extra = []) => spawnSync(process.execPath, [...args, ...extra], {
     stdio: "inherit",
     env: { ...process.env, CI: "1", CI_RESULT_FILE: output, PLAYWRIGHT_GREP: "" },
@@ -58,6 +61,13 @@ async function run() {
       if (specs.every(file => existsSync(resolve(file)))) {
         args.push(...specs.map(file => `${file.replaceAll(".", "\\.")}$`));
       }
+    }
+    if (mode === "real" && process.env.CI_DESKTOP_FILE?.trim()) {
+      const file = process.env.CI_DESKTOP_FILE.trim();
+      if (!/^apps\/desktop\/e2e-real\/[\w-]+\.real\.spec\.ts$/u.test(file) || !existsSync(resolve(file))) {
+        throw new Error("Invalid Desktop real file selection");
+      }
+      args.push(file);
     }
     const collection = playwright(planPath, ["--list"]);
     if (collection.status !== 0) throw new Error("Playwright collection failed");

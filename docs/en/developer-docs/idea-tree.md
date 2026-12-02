@@ -50,7 +50,7 @@ results, and cannot be reversed by resuming.
   ensures that each session runs at most one research job in a process.
 - `services/api/src/idea-tree/research.ts`: research HTTP client and temporary model
   proxy credentials.
-- `apps/web/src/IdeaResearchPanel.tsx`: research controls in the existing tree panel.
+- `apps/desktop/src/IdeaResearchPanel.tsx`: research controls in the existing tree panel.
 
 The only persistent state is
 `$SCIENCE_AGENT_DATA_DIR/idea-research/<projectId>/<sessionId>/<researchId>.json` in

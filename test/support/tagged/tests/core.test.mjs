@@ -69,10 +69,10 @@ test('selector boolean precedence, parentheses and negation', () => {
 });
 test('plan is independent of ambient environment and inventory ordering', () => {
   const first = plan([item(), item({ id: 'two' })]);
-  const old = process.env.CI_E2E_BACKEND;
-  process.env.CI_E2E_BACKEND = 'anything';
+  const old = process.env.SCIENCE_AGENT_EXECUTOR;
+  process.env.SCIENCE_AGENT_EXECUTOR = 'anything';
   try { assert.deepEqual(plan([item({ id: 'two' }), item()]), first); }
-  finally { if (old === undefined) delete process.env.CI_E2E_BACKEND; else process.env.CI_E2E_BACKEND = old; }
+  finally { if (old === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR; else process.env.SCIENCE_AGENT_EXECUTOR = old; }
   assert.ok(Object.isFrozen(first.entries[0].target));
   assert.throws(() => { first.entries.pop(); });
 });

@@ -2,7 +2,10 @@
 
 The real Swarm research case creates the same five built-in specialists, custom
 MCP reviewer and team extension as before. The original research question and
-workflow instructions are unchanged. The case remains opt-in, outside PR gates.
+workflow instructions are unchanged. The case runs through the Desktop frontend
+from `apps/desktop/e2e-real/research-team.real.spec.ts` and remains opt-in,
+outside PR gates. It is selected as an L4 journey in the daily and release
+Desktop real profiles.
 
 ## Completion contract
 
@@ -90,7 +93,10 @@ export TEAM_JUDGE_MODEL=your-judge-model
 # Set TEAM_JUDGE_API_KEY through your local secret configuration.
 # Existing OPENAI_BASE_URL/OPENAI_API_KEY and RACE_MODEL are supported fallbacks.
 node test/sync-e2e.mjs --write
-E2E_RESEARCH=1 E2E_SWARM_TASK=1 npm --prefix .e2e run test:real -- science-research-team-real.spec.ts
+npm ci --prefix .e2e
+node test/sync-e2e.mjs --link
+.e2e/node_modules/.bin/playwright install chromium
+.e2e/node_modules/.bin/playwright test --config apps/desktop/e2e-real/playwright.config.ts research-team.real.spec.ts
 ```
 
 `E2E_TEAM_EVALUATION=rubric` is the default; use `off` to disable paid judging.

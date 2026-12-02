@@ -75,7 +75,7 @@ Reusable/domain behavior belongs in `packages/`. Services own:
 
 ### 2.5 Web is not authoritative state
 
-`apps/web` consumes API state and renders UX. Browser-local state must not define backend business facts.
+`apps/desktop` consumes API state and renders UX. Browser-local state must not define backend business facts.
 
 ## 3. Questions to answer before editing
 

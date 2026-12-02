@@ -1,87 +1,11 @@
 # DeepResearchBench evaluation records
 
-The real browser case is `test/deepresearchbench-swarm.spec.ts`. By default it does not
-limit delegation count, sources per task or search depth. The Agent chooses
-its research strategy. Existing runtime limits still apply; removing test
-constraints does not disable production safety/resource budgets.
-
-This work produces evaluation and performance records only. The version-wide
-dashboard, storage ingestion, scheduled aggregation and UI are owned by a
-separate workstream. That implementation can consume the records below.
-
-The DRB-59 user tutorial is available in [English](../../../docs/en/domains/literature-research.md) and [中文](../../../docs/zh/domains/literature-research.md). Its task block matches the default unconstrained `researchPrompt`; historical report examples are not part of the Agent input.
-
-## Setup and execution
-
-The original five workload-stratified questions are preserved in `samples.ts`:
-
-| ID | Local difficulty | Topic |
-| --- | --- | --- |
-| 59 | easy | Bird migration navigation |
-| 64 | medium | UAV PID control |
-| 58 | medium-hard | Horizontal gene transfer in plants and animals |
-| 62 | hard | Scaling trapped-ion quantum computers |
-| 75 | very-hard | Metal-ion interventions and cardiovascular disease |
-
-These are local workload labels, **not official benchmark difficulty ratings**.
-Original questions are unchanged; the shared prompt adds scientific-report and
-platform Artifact delivery instructions. This is a platform integration study,
-not an unmodified leaderboard submission. All five run by default. Set
-Playwright `--grep 'DRB-(59|64) '` to select a local subset. CI selection is
-frozen from source tags and never changes with case-ID environment variables.
-Run serially on memory-constrained machines. For cold-start comparisons restart
-the isolated Swarm stack between cases and retain each case's service logs;
-shared MCP state can otherwise make results order-dependent.
-
-For an explicitly cost-conscious experiment, set `E2E_DRB_MAX_SUBAGENTS=2`.
-The prompt then limits total child creation (including failed/cancelled children),
-not merely concurrent children. The completed-run assertions check that limit;
-this is not a runtime admission cap or a monetary guarantee. Metrics retain the
-limit and exact prompt, and results should be compared only with matching profiles.
-Set runtime `maxConcurrentSubagents=2` separately to bound active children.
-The team signoff case still requires all six expert roles; its optional
-`E2E_TEAM_CONCURRENCY_HINT=2` adds a concurrency reminder, not a total-child cap.
-Generation/timeout failures remain failures; no delivery assertions are relaxed.
-
-Clone `https://github.com/Ayanami0730/deep_research_bench` outside this repository
-and check out revision `852f4022d1f98fb707222e395405136e8f0e8d52`. The runner
-rejects another revision or tracked edits to upstream evaluation code/data.
-Install upstream requirements into a dedicated Python environment.
-
-Configure:
-
-```bash
-export DRB_UPSTREAM_DIR=/absolute/path/to/deep_research_bench
-export DRB_PYTHON=/absolute/path/to/evaluator-venv/bin/python
-export LLM_BACKEND=openai
-export OPENAI_BASE_URL=https://your-judge-endpoint/v1
-export OPENAI_API_KEY='your-judge-key'
-export RACE_MODEL='your-race-judge'
-export CLEAN_MODEL='your-cleaner'
-export FACT_MODEL='your-fact-judge'
-export JINA_API_KEY='your-jina-key'
-export E2E_DRB_EVALUATION=full
-```
-
-Alternatively, use the upstream `openrouter` backend and its
-`OPENROUTER_API_KEY` / `OPENROUTER_BASE_URL` settings. Judge credentials are
-independent of the generator's credentials. Do not commit credentials.
-
-Use the existing isolated Swarm E2E stack/auth and generator settings documented
-in `../../../jiuwen_swarm/README.md` (from the repository root, see
-`jiuwen_swarm/README.md`). Then run from the repository root:
-
-```bash
-E2E_RESEARCH=1 E2E_SWARM_TASK=1 npm --prefix .e2e run test:real -- deepresearchbench-swarm.spec.ts
-```
-
-These real cases are excluded from default test collection unless
-`E2E_RESEARCH=1`. The `swarm-research-mocked.spec.ts` journey remains in the
-default mocked PR gate. Do not enable the real research switch in PR gates;
-use an explicit local/manual benchmark run. Real evaluation additionally needs
-the real project and configured generator/Judge credentials.
+The benchmark samples, manifests, evaluator setup, and scoring records remain here. The browser execution runs through the Desktop frontend from `apps/desktop/e2e-real/deepresearchbench.real.spec.ts`, while the evaluator stays in this directory.
 
 The default run budget is one hour (`E2E_DRB_RUN_TIMEOUT_MS=3600000`).
+## Desktop execution
+
+The real suite starts the Desktop Vite entry, opens a journey-owned Session through the Desktop sidebar, submits the original DeepResearchBench prompt through the Desktop composer, and then evaluates the persisted report and run chain. Use the existing real Desktop runner with `E2E_BASE_URL`, `E2E_API_TOKEN`, and the configured model variables. The benchmark file expands the pinned samples and keeps the existing RACE and FACT evaluation modes.
 DRB-58, DRB-62, and DRB-75 default to 90 minutes; DRB-59 and DRB-64 default
 to 120 minutes. Their case-specific overrides (`E2E_DRB_<id>_RUN_TIMEOUT_MS`)
 take precedence over the suite-wide budget. The daily CI suite-wide run budget is
@@ -114,7 +38,7 @@ an ambiguous report is recorded as insufficient evidence.
 
 Existing evaluator thresholds (`E2E_DRB_MIN_RACE`, `E2E_DRB_MIN_FACT`,
 `E2E_DRB_MIN_COVERAGE`) remain descriptive local evaluator metadata, not official
-benchmark pass marks or Playwright assertions. Interpret the raw scores and
+benchmark pass marks or client assertions. Interpret the raw scores and
 verification coverage separately from the delivery outcome.
 
 RACE uses the upstream cleaner, original question, task criteria, reference and
@@ -136,9 +60,9 @@ comparison. A single-case score is not a full-benchmark result.
 
 ## Record contract for the future dashboard
 
-Each Playwright attempt retains these files under its output directory. Archive
-the entire attempt directory before the next run: Playwright may clean its
-output directory. CI should upload artifacts even when tests fail.
+Each benchmark attempt retains these files under its output directory. Archive
+the entire attempt directory before the next run. CI should upload artifacts even
+when an evaluation fails.
 
 | File | Consumer-facing information |
 | --- | --- |

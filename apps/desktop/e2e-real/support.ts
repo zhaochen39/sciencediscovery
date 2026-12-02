@@ -344,7 +344,7 @@ export async function waitForRun(
 /** The tags the catalog uses for the first real tier. */
 export const REAL_TAGS = [
   "@real",
-  "@category:e2e",
+  "@desktop-smoke",
   "@os:linux",
   "@arch:amd64",
   "@model:real",

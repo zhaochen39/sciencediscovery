@@ -15,7 +15,7 @@ The single-file launcher embeds and supervises the memory-graph sidecar by defau
 
 ScienceMemory spans four layers, each with its own responsibility:
 
-- **Frontend `apps/web`**: read-only. Renders the graph (thumbnail card + full-screen explorer), turns `[alias]` in reports into clickable chips, and dispatches clicks to evidence/artifact/node details. Does not connect to the graph directly; all read requests go through the Node API.
+- **Frontend `apps/desktop`**: read-only. Renders the graph (thumbnail card + full-screen explorer), turns `[alias]` in reports into clickable chips, and dispatches clicks to evidence/artifact/node details. Does not connect to the graph directly; all read requests go through the Node API.
 - **Shared packages `packages`**: `schema` defines cross-package types (nodes/edges, Declare inputs, ComposerReference, report-version references); `agent-runtime` defines the LLM-callable tools (`query_graph` / `declare_*`) and injects the declare flow into the system prompt when the feature is enabled. Together they keep the frontend, Node, and tools from drifting.
 - **Control plane `services/api` (Node)**: the only client that connects to the graph directly. Two jobs — ① fire-and-forget mirror writes on execution events and receive LLM tool callbacks for declare; ② reverse-proxy `/api/memory/*` read requests for the browser. Drains chip references onto the report version at persistence time.
 - **Graph sidecar `services/memory-graph` (Python)**: FastAPI service on loopback `:17674`, Bearer-authenticated. Turns Node's writes into graph nodes/edges (`persistence.py`) and answers read queries (`query.py`). Both go through one storage seam (`backend.py`) with two implementations: the default local JSONL store (`local_graph.py`, driven by a small Cypher interpreter in `_cypher.py`) and Neo4j. Degrades silently when the selected Neo4j is unreachable, without throwing.
@@ -212,7 +212,7 @@ ScienceMemory adds three kinds of HTTP interfaces: **sidecar native routes** (Py
 
 Browser is read-only, all reverse-proxied to the sidecar; feature off (client=null) returns an empty result + `reason:"memory_graph_disabled"`; a transport failure returns `reason:"memory_graph_unreachable"`; a refused internal token returns `reason:"memory_graph_unauthorized"`. The desktop memory card adds one write — deleting a single Evidence record — through an authenticated route with explicit refusals rather than an empty-payload degradation:
 
-| Method + path | Client method (`apps/web/src/api/`) |
+| Method + path | Client method (`apps/desktop/src/api/`) |
 |-------------|--------------------------------------|
 | `GET /api/memory/subgraph?session_id=` | `getMemorySubgraph` |
 | `POST /api/memory/query/match` | `queryMemoryMatch` |

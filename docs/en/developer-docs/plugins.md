@@ -44,7 +44,7 @@ Web plugin entry points → settings, Project panels, Artifact views
 | API host | NativeAgent composition, domain Ports, configuration freezing, state checkpoints, and Recorder wiring | `services/api/src/native-agent/`, `services/api/src/plugins/` |
 | SDK | manifest, lifecycle, service contracts, configuration validation, Bridge, and runtime-contribution types | `packages/plugin-sdk/src/` |
 | Installation catalog | States which trusted packages ship with the product; never executes user-supplied entry strings | `services/api/src/plugins/catalog.ts` |
-| Web host | Registers settings, Project views, and preview entries; provides UI capabilities and an authenticated Bridge | `apps/web/src/plugins/` |
+| Web host | Registers settings, Project views, and preview entries; provides UI capabilities and an authenticated Bridge | `apps/desktop/src/plugins/` |
 | Capability component | Keeps domain implementation, contributions, manifest, configuration, and views in one package; uses Ports for external capabilities | public `./plugin`, `./manifest`, and `./web` entries in `packages/*` |
 
 Runtime contributions use `RuntimeContribution`: `tools`, `contextFactories`,
@@ -56,9 +56,9 @@ approvals.
 ### Directory ownership and one-way dependencies
 
 `packages/` answers “who owns this capability?” It does not imply a package must be a
-public library. `services/` answers which process starts and deploys. `apps/web` is the
+public library. `services/` answers which process starts and deploys. `apps/desktop` is the
 browser shell. The repository does not maintain a second top-level `plugins/` capability
-tree. `services/api/src/plugins` and `apps/web/src/plugins` compose hosts; they are not
+tree. `services/api/src/plugins` and `apps/desktop/src/plugins` compose hosts; they are not
 copies of domain implementations.
 
 Code dependencies are `services/apps → capability components → shared contracts/base

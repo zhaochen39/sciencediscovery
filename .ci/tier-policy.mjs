@@ -7,8 +7,6 @@ import { backendName } from '../test/support/tagged/execution.mjs';
 import { changedPaths, documentationOnly } from './changed-paths.mjs';
 import { assessVersionChange, VERSION_FILE, versionOf } from './release-version.mjs';
 
-import { webUiStSelection } from './web-ui-st.mjs';
-
 const distributionProfiles = ['pr', 'daily', 'release'];
 const desktopSharedTestFiles = new Set([
   'apps/desktop/e2e/fixtures.ts',
@@ -22,17 +20,17 @@ const packageJobs = new Map([
   ['macos', ['macos-desktop']],
   ['all', ['binary', 'windows-desktop', 'macos-desktop']],
 ]);
-const testJobs = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'real-merge', 'real-scheduled'];
+const realJobs = ['real-merge', 'real-scheduled'];
+const testJobs = ['ut', 'st', 'desktop-mocked', ...realJobs];
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 
 export function route(
   event,
   requested = 'pr',
-  backend = 'jiuwenswarm',
   paths = null,
   packagePlatform = 'linux-windows',
-  { selfHostedMergeQueue = false } = {},
+  { selfHostedMergeQueue = false, backend = 'jiuwenswarm' } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
   // A fork cannot obtain credentials by changing a profile input. Queue
@@ -52,13 +50,12 @@ export function route(
     /^apps\/desktop\/e2e\/[\w-]+\.spec\.ts$/u.test(path) && existsSync(path)) : [];
   const desktop_specs = packaging || docs_only ? 'none' : fullDesktop ? 'all'
     : desktopChangedSpecs?.length ? JSON.stringify([...new Set(desktopChangedSpecs)].sort()) : 'none';
-  const web_ui_st_specs = packaging || docs_only || profile !== 'pr' ? 'none' : webUiStSelection(paths);
   const distribution = distributionProfiles.includes(profile);
   const desktop = desktopProfiles.includes(profile);
   return {
     profile, backend: backendName(backend), test_layers: !packaging,
-    desktop_specs, web_ui_st_specs,
-    mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
+    desktop_specs,
+    mocked: !packaging && (profile !== 'pr' || desktop_specs !== 'none'), real: !packaging && profile !== 'pr',
     package_platform: packaging ? packagePlatform : '',
     binary: distribution || selected.includes('binary'), distribution,
     windows_desktop: desktop || selected.includes('windows-desktop'),
@@ -146,11 +143,9 @@ export function gate(profile, needs) {
     return problems;
   }
   const required = ['policy', 'l1', 'ut', 'st'];
-  const expectsWeb = profile !== 'pr' || (needs.policy?.outputs?.web_ui_st_specs ?? 'none') !== 'none';
-  if (expectsWeb) required.push('e2e-plan', 'e2e');
   const expectsDesktop = profile !== 'pr' || (needs.policy?.outputs?.desktop_specs ?? 'none') !== 'none';
   if (expectsDesktop) required.push('desktop-mocked');
-  const realJob = profile === 'merge' ? 'real-merge' : profile === 'pr' ? null : 'real-scheduled';
+  const realJob = profile === 'merge' ? 'real-merge' : ['daily', 'release'].includes(profile) ? 'real-scheduled' : null;
   if (realJob) required.push(realJob);
   // Linux and Docker distributions run on PRs and nightly/release. Both
   // desktop installers are required for nightly and release gates.
@@ -158,9 +153,8 @@ export function gate(profile, needs) {
   if (desktopProfiles.includes(profile)) required.push('windows-desktop', 'macos-desktop');
   const problems = required.filter(name => needs[name]?.result !== 'success').map(name => `${name}: ${needs[name]?.result ?? 'missing'}`);
   // A scheduled job may not quietly run (or fail) outside the selected policy.
-  const inactive = ['real-merge', 'real-scheduled'].filter(name => name !== realJob);
+  const inactive = realJobs.filter(name => name !== realJob);
   if (profile === 'pr') {
-    if (!expectsWeb) inactive.push('e2e-plan', 'e2e');
     if (!expectsDesktop) inactive.push('desktop-mocked');
   }
   if (!distributionProfiles.includes(profile)) inactive.push('binary', 'docker');
@@ -195,10 +189,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const result = route(
       process.env.GITHUB_EVENT_NAME,
       process.env.CI_REQUESTED_PROFILE || 'pr',
-      process.env.CI_REQUESTED_BACKEND || 'jiuwenswarm',
       paths,
       process.env.CI_REQUESTED_PACKAGE_PLATFORM || undefined,
-      { selfHostedMergeQueue: process.env.CI_SELF_HOSTED_MERGE_QUEUE === 'true' },
+      {
+        selfHostedMergeQueue: process.env.CI_SELF_HOSTED_MERGE_QUEUE === 'true',
+        backend: process.env.CI_REQUESTED_BACKEND || 'jiuwenswarm',
+      },
     );
     for (const [key,value] of Object.entries(result)) appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
   }

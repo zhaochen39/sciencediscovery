@@ -20,7 +20,7 @@ import { adapterServiceDefinition, jiuwenswarmPaths, jiuwenswarmServiceDefinitio
 import type { PayloadManifest } from "./payload-manifest.js";
 
 const baseManifest: PayloadManifest = {
-  app: { apiEntry: "app/services/api/dist/server.js", root: "app", runnerEntry: "app/services/runner/dist/server.js", webDir: "app/apps/web/dist" },
+  app: { apiEntry: "app/services/api/dist/server.js", root: "app", runnerEntry: "app/services/runner/dist/server.js", webDir: "app/apps/desktop/dist" },
   architecture: "x86_64",
   formatVersion: 2,
   node: { path: "node/bin/node", version: "v22.19.0" },
