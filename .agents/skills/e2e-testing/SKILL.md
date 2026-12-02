@@ -37,6 +37,17 @@ equivalent steps and outcomes without requiring page screenshots.
 
 ## When to add coverage
 
+Behavioral issue fixes also follow
+[ST regression coverage](../create-github-pr/SKILL.md#issue-fixes-require-st-regression-coverage)
+and [ST selection and evidence](../ci/SKILL.md#st-regression-selection-and-evidence).
+Add or extend missing ST with the fix, or identify and rerun an existing exact
+regression, with failure-before/success-after evidence. Verify its concrete
+identity is selected and passes in the relevant gate. A standalone API/CLI
+journey that passes manually is not automatically collected ST; naming a file
+in `test/api/` or running `ci:e2e` does not prove it belongs to the ST plan.
+ST complements the user journeys required below. Do not relabel a UT or browser
+E2E as ST to satisfy the requirement; preserve the correct test category.
+
 When an implementation changes user-observable behavior, its implementer must
 add or improve the relevant journey with the feature, unless existing coverage
 already verifies the changed contract (identify and rerun it). Do not defer

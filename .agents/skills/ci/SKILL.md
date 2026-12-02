@@ -65,6 +65,109 @@ The binary, desktop and Docker jobs are distribution gates and sit outside the p
 four-entry smoke that proves a built binary boots is a job's exit code, not a
 planned identity, so `planned == executed == passed` says nothing about it.
 
+## ST regression selection and evidence
+
+For behavioral issue fixes, follow
+[the PR skill's ST regression contract](../create-github-pr/SKILL.md#issue-fixes-require-st-regression-coverage).
+Check these three stages separately: **collected, selected, executed with
+PASS**. Aggregate success only describes the cases already in a plan; it
+does not prove that a new regression was included. These are implementer
+checks using the existing runner, not additional CI mapping enforcement.
+
+### Declare a collectable ST
+
+Read `test/support/tagged/schema.json`, `profiles.mjs` and the
+[tagged runner guide](../../../test/support/tagged/README.md) before choosing
+tags. Put Node ST inside `nodeSources` patterns, for example
+`test/api/<scenario>.test.ts` or `services/<service>/src/**/*.test.ts`, and
+include the literal `category:st` in the source: `nodeSourcesForCategories`
+prefilters files by that text before collecting declarations. Python suites
+are currently collected only when the requested categories include UT;
+adding a Python `category:st` marker alone does not put it in `ci:st`. Use a
+collected Node ST driver for the affected service boundary, or report the
+collection gap for a separately scoped runner change. A new
+standalone `test/api/<scenario>.mjs` is not collected by the Node patterns.
+Use existing supported locations before proposing collection changes; never
+assume a file runs because it lives under `test/` or appears in a mapping.
+
+A Node ST in `test/api/` that drives a local model stub declares:
+
+```typescript
+import { createTest } from "../support/tagged/compat.mjs";
+
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "os:linux", "arch:amd64", "model:mock"],
+});
+```
+
+Use this adapter with static test declarations and assertions on the real
+affected component boundary and outcome. The declaration alone supplies no
+coverage. Keep Python's native `science_tags` and Playwright's inherited tag
+syntax when working in those frameworks; framework choice does not determine
+the correct category.
+
+| Dimension | Requirement for the default PR ST gate |
+| --- | --- |
+| `category` | `st`; UT is not ST, and browser E2E keeps its E2E category |
+| `os`, `arch` | Include `linux` and `amd64` only if genuinely supported |
+| `tier` | `l2` (default); `l1` goes to the L1 slice, not ST; higher tiers are outside PR ST |
+| `model` | `none` (default) or `mock` for a local deterministic stub |
+| `judge`, `npu` | `none` (defaults); live judging and required NPU are outside this gate |
+| `status` | `reviewed` (default), after reviewing the case; other statuses are excluded |
+| `sandbox`, `swarm`, `isolation` | Declare actual requirements using the schema; provision them and pass preflight |
+
+Declare defaulted groups only when deviating from their defaults, as required
+by the runner guide. Inspect normalized tags in the plan, including inherited
+values. Never disguise live calls as `mock`, remove a real prerequisite, or
+mark an unverified case reviewed to force selection. PR `release:*` labels do
+not select tests. `backend` is execution configuration, not a source tag.
+
+### Verify the actual gate and candidate results
+
+On the committed candidate, use the same backend and target as the intended
+workflow. These root-level commands inspect the current Linux/amd64 gates
+without executing test bodies:
+
+```bash
+pnpm test:policy
+pnpm test:list --profile pr --slice st --backend jiuwenswarm --output .tmp/st-plan-pr
+pnpm test:list --profile merge --slice st --backend jiuwenswarm --output .tmp/st-plan-merge
+```
+
+For every regression, find its **collected case ID and source** in each
+`plan.json`'s `entries`, then record its concrete `key`, `target`, normalized
+tags, revision and execution configuration. A catalog entry absent from
+`entries` is excluded. Resolve the cause (file pattern, inherited tags,
+profile or platform) rather than accepting the rest of the suite's success.
+
+Run the candidate ST using the workflow profile; the PR example is:
+
+```bash
+CI_RESULTS_DIR=.tmp/ci-results CI_RUNTIME_DIR=.tmp/ci-runtime pnpm ci:st -- --profile pr --backend jiuwenswarm
+```
+
+Read `.tmp/ci-results/st/tagged/plan.json` and `summary.json` from that run.
+Require each regression's plan entry key in `summary.results` with
+`outcome: PASS`, a matching `planDigest`, and successful reconciliation with
+`planned == executed == passed`. A skipped, missing, blocked or provider-fault
+result is not PASS. Keep per-case proof as well as suite counts. The separate
+merge plan proves selection only; claim merge execution only after reading
+the actual merge-profile run for its SHA. If CI uses another backend or
+target, use that configuration and report it explicitly.
+
+A manually invoked file, ad-hoc tag query, `ci:st:real` or `ci:st:npu` run
+does not prove inclusion in PR/merge ST. macOS/Windows/ARM-only regressions
+must keep truthful platform tags and name a corresponding gate that actually
+selects and executes them. If no such gate exists, record a coverage gap and
+keep the fix draft pending an agreed gate solution; Linux green cannot certify
+another platform. Missing local prerequisites are BLOCKED, never grounds for
+skip or weaker tags. Do not change profiles, workflows or mapping enforcement
+merely to turn a coverage gap green without an explicitly scoped CI change.
+
+Preserve redacted plan/result evidence for the issue and PR, including the
+unfixed/fixed product revisions and test revision used for reproduction. Do
+not commit generated plans, reports or results as a second test registry.
+
 ## One plan, cumulative tiers and disjoint slices
 
 `test/support/tagged/profiles.mjs` owns selection. `tier:l1` through `tier:l5`

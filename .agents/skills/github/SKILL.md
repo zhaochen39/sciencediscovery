@@ -102,6 +102,15 @@ gh issue edit <n> --repo openJiuwen-ai/sciencediscovery \
 These steps apply when you start implementing an existing issue. Reading it,
 giving a brief answer, or creating a new issue alone does not claim the work.
 
+For a behavioral fix, start the
+[ST regression coverage procedure](../create-github-pr/SKILL.md#issue-fixes-require-st-regression-coverage)
+before changing product code. Identify the issue trigger, expected outcome and
+existing ST coverage. Reuse an exact regression, extend incomplete coverage,
+or add a missing case with the fix. Follow the
+[CI selection and evidence rules](../ci/SKILL.md#st-regression-selection-and-evidence)
+to establish that the case is collected, selected and executed by the relevant
+gate. These requirements apply equally when a bot created the issue or fix.
+
 1. Resolve the current `gh` login and inspect the issue's assignees:
 
    ```bash
@@ -137,7 +146,16 @@ giving a brief answer, or creating a new issue alone does not claim the work.
    covers `@me` being unavailable; it does not grant assignment permissions.
 
 4. Post an English plan whether or not assignment persisted, describing what
-   you intend to change and how completion will be judged. If other assignees
+   you intend to change and how completion will be judged. For a behavioral
+   fix, include the reproduction and expected result, the ST to reuse/extend
+   or add (source and known case IDs), and the intended tags, profile/slice and
+   execution target. Say how you will establish failure before the fix, success
+   after it, and gate selection/execution. Resolve unknown case IDs from the
+   collector before completion; identify any environment or coverage gap.
+   Progress and PR evidence must link the issue to those concrete ST results;
+   a green existing suite alone does not establish coverage of the issue.
+   For documentation/comments-only issues, explain why ST is not applicable.
+   If other assignees
    are present, say that you are also working on it. Add a new English progress comment when a PR
    opens, work is blocked or the plan changes. Leave other people's titles,
    bodies and comments unchanged:

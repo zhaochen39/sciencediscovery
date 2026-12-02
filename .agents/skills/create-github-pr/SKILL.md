@@ -63,6 +63,48 @@ assign you.
    frames are the evidence: same view, same viewport, hosted outside the
    repository at a URL that does not change, redacted before they are published.
 
+## Issue fixes require ST regression coverage
+
+Before implementing a behavioral issue fix, including a bot-authored fix,
+identify the failing behavior and its corresponding ST. Read
+[ST regression selection and evidence](../ci/SKILL.md#st-regression-selection-and-evidence)
+for declaration, collection and gate verification. This is an implementation
+requirement, not work to defer to another role during PR preparation.
+
+1. **Reuse, extend or add the regression.** Locate existing ST coverage and
+   inspect `test/source-test-map.json` as a lookup aid. Reuse an existing case
+   only when it already exercises the issue's trigger and asserts the correct
+   outcome; identify that case explicitly. Extend incomplete coverage or add
+   the missing case in the same change as the fix. A passing unrelated ST suite
+   or UT coverage alone does not satisfy this requirement. Exercise the real
+   affected component boundary and observable result; retagging a unit test as
+   `category:st` does not turn it into an ST.
+2. **Demonstrate the regression.** Run the new, extended or reused case against
+   the unfixed product and confirm failure for the issue's reason, then pass
+   the same case against the fixed product. Use an isolated baseline worktree
+   with the regression test applied, or a test-only derived commit; record
+   both product SHAs and the test revision. Do not mutate the candidate under
+   formal validation. A setup error or an unrelated baseline failure is not
+   reproduction evidence.
+3. **Prove inclusion and execution.** Follow the CI skill to verify every
+   regression identity in the actual PR and merge ST plans, and in the passing
+   candidate ST results. Keep tags truthful and verify the required execution
+   target. A manually passing file, a catalog entry, aggregate green counts or
+   a `release:fix` PR label is not proof that this regression runs in a gate.
+4. **Record the evidence.** Fill in the required ST regression section below.
+   Missing coverage, missing prerequisites, excluded cases and a platform with
+   no corresponding gate are BLOCKED or a coverage gap. Keep the PR draft and
+   report the missing evidence; pushing a draft for progress does not certify
+   completion. Before marking ready, inspect the candidate evidence; after
+   ready triggers Actions, read back the relevant gate results for the tested
+   revision before claiming CI verification. Rerun affected validation whenever
+   product or test code changes.
+
+For a documentation/comments-only issue with no executable behavior change,
+write `ST: not applicable` and explain why. Backend-only fixes, small diffs,
+time pressure and a bot author are not exemptions. User-observable changes
+also retain the [journey coverage requirements](../e2e-testing/SKILL.md#when-to-add-coverage).
+
 ## Run the layers first
 
 ```bash
@@ -166,6 +208,15 @@ original meaning of its title — never flatten it to `Sync from GitCode`.
 
 ## Validation
 <Layer results with numbers. Name anything not covered and why.>
+
+## ST regression coverage
+<Required for behavioral issue fixes: issue and trigger -> expected outcome;
+reused / extended / added test source and collected case ID(s); unfixed product
+SHA and test revision -> issue-specific failure; fixed candidate SHA -> PASS;
+normalized tags, PR/merge profiles, slice, target and execution configuration;
+matching plan entry keys and PASS results, planned / executed / passed counts,
+commands and public-safe evidence. Report BLOCKED / coverage gaps explicitly.
+For documentation/comments-only issues, state ST: not applicable and why.>
 
 ## E2E user journeys
 <PASS / FAIL / BLOCKED; tested SHA; browser / API / CLI / local stack;
