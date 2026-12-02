@@ -109,7 +109,7 @@ ScienceDiscovery 也可以通过 MCP 接入你自选的外部工具。这里用�
 
 每个 DeepWiki 工具第一次调用时都会停在 **需要权限** 卡片上，对每个工具选择 **允许同类操作**，并批准写文件的代码执行。
 
-**你应该看到**：时间线中有对 DeepWiki 工具的调用，展开任意一次可以看到 Agent 发出的问题和返回的回答；产物中出现 `tukey-hsd-notes.md`，写明了实现文件、所用分布和关于假设的说明。DeepWiki 是第三方服务，它的回答是对代码的生成式摘要，不要向它发送任何私密内容。需要凭据、OAuth 或本地命令的服务器见[配置自定义 MCP、OAuth 与 Inspector](../advanced-setup/configure-custom-mcp.md)。
+**你应该看到**：时间线中有对 DeepWiki 工具的调用，展开任意一次可以看到 Agent 发出的问题和返回的回答；产物中出现 `tukey-hsd-notes.md`，写明了实现文件、所用分布和关于假设的说明。DeepWiki 是第三方服务，它的回答是对代码的生成式摘要，不要向它发送任何私密内容。需要凭据、OAuth 或本地命令的服务器见[配置自定义 MCP 与 OAuth](../advanced-setup/configure-custom-mcp.md)。
 
 ## 4. 让 Reviewer 复核并接受修订
 

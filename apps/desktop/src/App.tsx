@@ -188,7 +188,7 @@ export function App({ initialToken }: Props) {
     sessionId?: string;
   } | undefined>();
   /** The artifact whose preview dialog is open. An artifact citation opens the
-   *  document itself in the middle of the window, as the old web UI did, so
+   *  document itself in the middle of the window, as the previous client did, so
    *  the reader never leaves the report they were reading. */
   const [artifactReference, setArtifactReference] = useState<{
     reference: ComposerReference;

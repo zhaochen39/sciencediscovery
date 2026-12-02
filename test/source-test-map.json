@@ -154,18 +154,6 @@
       ]
     },
     {
-      "source": "apps/web/src/FeedbackHistoryRow.tsx",
-      "risk": "P2",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/FeedbackHistoryRow.test.tsx",
-          "layer": "ut",
-          "complexity": "C1"
-        }
-      ]
-    },
-    {
       "source": "apps/desktop/src/feedback/FeedbackHistoryRow.tsx",
       "risk": "P2",
       "owner": "desktop",
@@ -174,90 +162,6 @@
           "source": "apps/desktop/tests/feedback-history-row.test.tsx",
           "layer": "ut",
           "complexity": "C1"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/MemoryGraphCanvas.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/MemoryGraphCanvas.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/IdeaTreeCanvas.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/IdeaTreeCanvas.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        },
-        {
-          "source": "test/journey-idea-tree-fixture.spec.ts",
-          "identity": "playwright:test/journey-idea-tree-fixture.spec.ts::mocked/journey-idea-tree-fixture.spec.ts/journey-idea-tree-fixture.spec/Idea%20Tree%20autonomous%20research%20can%20pause%2C%20resume%20and%20iterate",
-          "layer": "ui-st",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/ProxySettingsEditor.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/ProxySettingsEditor.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/McpInspector.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/mcp-readiness.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        },
-        {
-          "source": "test/journey-mcp-oauth.spec.ts",
-          "identity": "playwright:test/journey-mcp-oauth.spec.ts::mocked/journey-mcp-oauth.spec.ts/journey-mcp-oauth.spec/Authorize%20MCP%2C%20inspect%20tools%20and%20recover%20from%20denied%20consent",
-          "layer": "ui-st",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/SkillReviewDialog.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/SkillReviewDialog.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/research-package/ContinueResearchButton.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/ResearchPackageActions.test.tsx",
-          "layer": "ut",
-          "complexity": "C3"
         }
       ]
     },
@@ -416,8 +320,8 @@
       "owner": "api",
       "tests": [
         {
-          "source": "test/swarm-specialist-mcp-mocked.spec.ts",
-          "layer": "e2e",
+          "source": "services/api/src/trajectory.test.ts",
+          "layer": "ut",
           "complexity": "C3"
         }
       ]
@@ -4592,25 +4496,6 @@
       ]
     },
     {
-      "source": "apps/web/src/evolve/EvolveSetup.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "test/journey-evolve-initialization.spec.ts",
-          "identity": "playwright:test/journey-evolve-initialization.spec.ts::mocked/journey-evolve-initialization.spec.ts/Evolve%20initialization/explicit%20Init%20and%20retry%20preserve%20the%20draft%20(en)",
-          "layer": "ui-st",
-          "complexity": "C3"
-        },
-        {
-          "source": "test/journey-evolve-initialization.spec.ts",
-          "identity": "playwright:test/journey-evolve-initialization.spec.ts::mocked/journey-evolve-initialization.spec.ts/Evolve%20initialization/explicit%20Init%20and%20retry%20preserve%20the%20draft%20(zh-CN)",
-          "layer": "ui-st",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
       "source": "apps/desktop/src/app/use-workspace.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4746,95 +4631,6 @@
       ]
     },
     {
-      "source": "apps/web/src/api/plugins.ts",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/ApiClient.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/api/research-package-stream.ts",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/save-stream.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/research-package/ResearchPackageActions.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/ResearchPackageActions.test.tsx",
-          "layer": "ut",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/research-package/ResearchSnapshotComposer.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/ResearchSnapshotComposer.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/research-package/DegradedEvidenceNotice.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/ResearchSnapshotComposer.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        },
-        {
-          "source": "apps/web/tests/ResearchPackageActions.test.tsx",
-          "layer": "ut",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/research-package/save-stream.ts",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/save-stream.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/research-package/ResearchPackageExportTasks.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/research-package-poll.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
       "source": "services/api/src/research-snapshot-integrity.ts",
       "risk": "P1",
       "owner": "api",
@@ -4843,18 +4639,6 @@
           "source": "services/api/src/research-snapshot-integrity.test.ts",
           "layer": "ut",
           "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/ideaResearchNotice.ts",
-      "risk": "P2",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/idea-research-notice.test.ts",
-          "layer": "ut",
-          "complexity": "C1"
         }
       ]
     },
@@ -5348,23 +5132,6 @@
       ]
     },
     {
-      "source": "apps/web/src/auth/rejected-credential.ts",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/CreditsCredentialRecovery.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        },
-        {
-          "source": "apps/web/tests/CreditsSessionRecovery.test.tsx",
-          "layer": "ut",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
       "source": "apps/desktop/src/run-failure.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -5457,35 +5224,6 @@
           "source": "apps/desktop/tests/about-settings.test.tsx",
           "layer": "ut",
           "complexity": "C3"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/Toasts.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/Toasts.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/run-failure.ts",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/RunFailure.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        },
-        {
-          "source": "apps/web/tests/Toasts.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
         }
       ]
     },

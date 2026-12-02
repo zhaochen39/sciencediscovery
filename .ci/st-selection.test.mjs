@@ -67,7 +67,7 @@ test('PR and merge select the same Desktop slice and verify only affected servic
   const paths = ['apps/desktop/e2e/system-git-swarm.spec.ts', 'services/api/src/mcp/oauth.ts'];
   const withDesktop = { desktopSpecFiles: ['system-git-swarm.spec.ts', 'system-mcp-oauth.spec.ts', 'system-swarm-skill-editor.spec.ts'] };
   for (const [event, profile] of [['pull_request', 'pr'], ['merge_group', 'merge']]) {
-    const policy = route(event, profile, 'jiuwenswarm', paths, undefined, withDesktop);
+    const policy = route(event, profile, paths, undefined, withDesktop);
     const desktop = JSON.parse(policy.desktop_system);
     assert.deepEqual(JSON.parse(desktop.find(row => row.slice === 'git').specs), [paths[0]]);
     assert.ok(JSON.parse(desktop.find(row => row.slice === 'main').specs).includes('apps/desktop/e2e/system-mcp-oauth.spec.ts'));
@@ -80,7 +80,7 @@ test('PR and merge select the same Desktop slice and verify only affected servic
       .includes('desktop-system: skipped'));
   }
   for (const profile of ['daily', 'release']) {
-    const policy = route('workflow_dispatch', profile, 'jiuwenswarm', paths, undefined, withDesktop);
+    const policy = route('workflow_dispatch', profile, paths, undefined, withDesktop);
     assert.equal(policy.st_paths, 'null');
     assert.deepEqual(JSON.parse(policy.desktop_system).map(row => row.specs), ['all', 'all', 'all']);
     assert.deepEqual(JSON.parse(policy.st_suites).map(row => row.ids), ['all', 'all', 'all', 'all']);
@@ -94,10 +94,10 @@ test('Desktop gate selects system suites only when the suite files are installed
   const desktopAbsent = { desktopSpecFiles: ['ui-st-smoke.spec.ts'] };
   const desktopPresent = { desktopSpecFiles: ['ui-st-smoke.spec.ts', 'system-mcp-oauth.spec.ts'] };
   for (const [event, profile] of [['pull_request', 'pr'], ['schedule', 'daily'], ['workflow_dispatch', 'release']]) {
-    const absent = route(event, profile, 'jiuwenswarm', paths, undefined, desktopAbsent);
+    const absent = route(event, profile, paths, undefined, desktopAbsent);
     assert.deepEqual(JSON.parse(absent.desktop_system), []);
     assert.equal(absent.desktop_specs, 'all');
-    const present = route(event, profile, 'jiuwenswarm', paths, undefined, desktopPresent);
-    assert.deepEqual(JSON.parse(present.desktop_system).map(row => row.slice), ['main', 'git', 'skills']);
+    const present = route(event, profile, paths, undefined, desktopPresent);
+    assert.deepEqual(JSON.parse(present.desktop_system).map(row => row.slice), ['main']);
   }
 });

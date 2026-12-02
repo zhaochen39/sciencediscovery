@@ -36,7 +36,6 @@ const allParsedJobs = workflows.flatMap(([file, jobs]) =>
 const expectedLightKeys = new Set([
   'ci.yml:policy',
   'ci.yml:l1',
-  'ci.yml:e2e-plan',
   'ci.yml:coverage',
   'ci.yml:merge-gate',
   'real-e2e.yml:real-plan',
@@ -45,14 +44,12 @@ const expectedLightKeys = new Set([
 
 const policyDependentLightKeys = new Set([
   'ci.yml:l1',
-  'ci.yml:e2e-plan',
   'ci.yml:coverage',
   'ci.yml:merge-gate',
 ]);
 
 const expectedCachedLightKeys = new Set([
   'ci.yml:l1',
-  'ci.yml:e2e-plan',
   'real-e2e.yml:real-plan',
 ]);
 
@@ -64,7 +61,7 @@ const lightJobs = [...expectedLightKeys].map(key => {
 });
 
 function evalExpression(expression, { event = 'pull_request', flag, policyFailed = false } = {}) {
-  const policy = route(event, 'pr', 'jiuwenswarm', null, 'linux-windows', {
+  const policy = route(event, 'pr', null, 'linux-windows', {
     selfHostedMergeQueue: flag === 'true',
   });
   return runInNewContext(expression, {

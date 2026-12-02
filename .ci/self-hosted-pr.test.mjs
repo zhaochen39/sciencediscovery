@@ -6,8 +6,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createTest } from '../test/support/tagged/compat.mjs';
-import { createPlan } from '../test/support/tagged/plan.mjs';
-import { SELF_HOSTED_MOCKED_SHARDS, buildMockedMatrix } from './mocked-matrix.mjs';
 import {
   SELF_HOSTED_LIGHT_RUNNER,
   SELF_HOSTED_PR_RUNNER,
@@ -38,7 +36,7 @@ const prEvent = ({ author = 'alice', association = 'MEMBER', headOwner = author 
 });
 
 const policyFor = (event, { trusted = true, mergeQueue = false } = {}) =>
-  route(event, 'pr', 'jiuwenswarm', null, 'linux-windows', {
+  route(event, 'pr', null, 'linux-windows', {
     selfHostedMergeQueue: mergeQueue, trustedPr: trusted,
   });
 
@@ -115,7 +113,7 @@ test('a trusted pull request uses the self-hosted pool without a repo variable',
 test('trustedPr never routes other events, and the merge queue keeps its own pools', () => {
   for (const event of ['workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
     for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
-      const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
+      const policy = route(event, profile, null, 'linux-windows', {
         selfHostedMergeQueue: true, trustedPr: true,
       });
       assert.equal(policy.self_hosted_pr, false, `${event}/${profile}`);
@@ -140,37 +138,6 @@ test('trustedPr never routes other events, and the merge queue keeps its own poo
   }
 });
 
-test('mocked E2E shards of a trusted pull request run on the PR pool', () => {
-  const descriptor = (id, extra) => ({
-    id,
-    source: `test/${id}.spec.ts`,
-    sourceHash: 'a'.repeat(64),
-    runner: 'playwright',
-    tags: ['category:e2e', 'os:linux', 'arch:amd64', 'model:mock', ...extra],
-  });
-  const plan = createPlan([
-    descriptor('fresh', ['isolation:fresh']),
-    descriptor('journey', ['isolation:session']),
-    descriptor('research', ['fixture:research']),
-  ], { revision: 'candidate', profile: 'pr', targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'jiuwenswarm' } });
-
-  const pr = buildMockedMatrix(plan, { selfHostedPr: true });
-  assert.ok(pr.include.length > 0);
-  for (const entry of pr.include) {
-    assert.ok(SELF_HOSTED_MOCKED_SHARDS.has(entry.shard), entry.shard);
-    assert.deepEqual(entry.runner, [...SELF_HOSTED_PR_RUNNER], entry.shard);
-    assert.equal(entry.self_hosted, true, entry.shard);
-  }
-  for (const entry of buildMockedMatrix(plan, {}).include) {
-    assert.equal(entry.runner, 'ubuntu-latest', entry.shard);
-    assert.equal(entry.self_hosted, false, entry.shard);
-  }
-  // The merge-queue pool wins if both were ever set.
-  for (const entry of buildMockedMatrix(plan, { selfHostedMergeQueue: true, selfHostedPr: true }).include) {
-    assert.deepEqual(entry.runner, [...SELF_HOSTED_RUNNER], entry.shard);
-  }
-});
-
 test('ci.yml routes trusted PR jobs to the PR pool and keeps the routing decision GitHub-hosted', () => {
   const trusted = policyFor('pull_request');
   const untrusted = policyFor('pull_request', { trusted: false });
@@ -183,9 +150,8 @@ test('ci.yml routes trusted PR jobs to the PR pool and keeps the routing decisio
   for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner']) {
     assert.match(ci.policy, new RegExp(`${output}: \\$\\{\\{ steps\\.policy\\.outputs\\.${output} \\}\\}`), output);
   }
-  assert.match(ci['e2e-plan'], /CI_SELF_HOSTED_PR: \$\{\{ needs\.policy\.outputs\.self_hosted_pr \}\}/);
 
-  for (const name of ['l1', 'e2e-plan', 'coverage', 'merge-gate', 'ut', 'st', 'desktop-mocked']) {
+  for (const name of ['l1', 'coverage', 'merge-gate', 'ut', 'st', 'desktop-mocked']) {
     const expression = runsOf(ci[name]);
     assert.ok(expression, `${name} has a dynamic runs-on`);
     assert.deepEqual(evaluate(expression, { policy: trusted }), pool, `${name} trusted`);
@@ -195,7 +161,7 @@ test('ci.yml routes trusted PR jobs to the PR pool and keeps the routing decisio
   assert.equal(evaluate(runsOf(ci['merge-gate']), { policy: trusted, failed: true }), 'ubuntu-latest');
 
   // Self-hosted runs use the local cache instead of the remote caches.
-  for (const name of ['l1', 'e2e-plan', 'ut', 'st', 'desktop-mocked']) {
+  for (const name of ['l1', 'ut', 'st', 'desktop-mocked']) {
     const cache = ci[name].match(/^          cache: \$\{\{ (.+) \}\}$/m)[1];
     assert.equal(evaluate(cache, { policy: trusted }), '', name);
     assert.equal(evaluate(cache, { policy: untrusted }), 'pnpm', name);

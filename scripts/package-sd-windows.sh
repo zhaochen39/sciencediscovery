@@ -233,7 +233,7 @@ do_code() {
   local fp; fp="$(head_fp)"
   # 硬产物必须先复核（与 data/sea/dist 一致）：stamp 命中但产物被删时不能跳过
   for f in services/api/dist/server.js services/runner/dist/server.js \
-           apps/web/dist/index.html apps/desktop/dist/index.html \
+           apps/desktop/dist/index.html \
            packages/executor/dist/runner-bundle.js; do
     [[ -e "$REPO/$f" ]] || { warn "构建产物缺失: $f（code stamp 作废，重建）"; rm -f "$STAMPS/code"; break; }
   done
@@ -256,7 +256,7 @@ do_code() {
   pnpm -C "$REPO" build
   # 构建后同样复核产物（pnpm build rc=0 但产物空时不能让 stamp 盖章）
   for f in services/api/dist/server.js services/runner/dist/server.js \
-           apps/web/dist/index.html apps/desktop/dist/index.html \
+           apps/desktop/dist/index.html \
            packages/executor/dist/runner-bundle.js; do
     [[ -e "$REPO/$f" ]] || die "构建产物缺失: $f（pnpm build 退出 0 但未产出）"
   done

@@ -46,7 +46,7 @@ test('Biomni workers receive the 40 GiB workspace and three-hour run budgets', (
   assert.match(workflow, /E2E_BIOMNI_RUN_TIMEOUT_MS:.*'10800000'/);
   assert.match(workflow, /E2E_LLM_THINKING_EFFORT:.*matrix\.biomni_case.*'low'/);
   assert.match(workflow, /BIOMNI_JUDGE_THINKING_EFFORT:.*matrix\.biomni_case.*'low'/);
-  const journey = readFileSync(new URL('../test/biomnibench-da-swarm.spec.ts', import.meta.url), 'utf8');
+  const journey = readFileSync(new URL('../apps/desktop/e2e-real/biomnibench-da.real.spec.ts', import.meta.url), 'utf8');
   assert.match(journey, /E2E_BIOMNI_RUN_TIMEOUT_MS", 10_800_000/);
   assert.match(journey, /SCIENCE_AGENT_MAX_WORKSPACE_BYTES", 40 \* 1024 \*\* 3/);
 });

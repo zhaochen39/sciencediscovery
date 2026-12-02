@@ -15,7 +15,7 @@
 
 科学记忆横跨四个层，各自职责：
 
-- **前端 `apps/web`**：只读。渲染图谱（缩略卡 + 全屏浏览器）、把报告里的 `[alias]` 渲染成可点 chip、点击后分发到证据/产物/图节点详情。不直接连图谱，所有读请求经 Node API。
+- **前端 `apps/desktop`**：只读。渲染图谱（缩略卡 + 全屏浏览器）、把报告里的 `[alias]` 渲染成可点 chip、点击后分发到证据/产物/图节点详情。不直接连图谱，所有读请求经 Node API。
 - **共享包 `packages`**：`schema` 定义跨包类型（节点/边、Declare 输入、ComposerReference、报告版本 references）；`agent-runtime` 定义 LLM 可调的工具（`query_graph` / `declare_*`）并在功能开启时把 declare 流程注入系统提示。两者让前端、Node、工具三者不漂移。
 - **控制面 `services/api`（Node）**：唯一与图谱直连的客户端。做两件事——① 执行事件发生时 fire-and-forget 镜像写图、接收 LLM 工具回调做 declare；② 对浏览器反向代理 `/api/memory/*` 读请求。报告版本落盘时把 chip references drain 到版本上。
 - **图侧车 `services/memory-graph`（Python）**：FastAPI 服务，回环 `:17674`，Bearer 鉴权。把 Node 发来的写入落成图节点/边（`persistence.py`），响应读查询（`query.py`）。读写都经过同一个存储接缝（`backend.py`），有两种实现：默认的本地 JSONL 存储（`local_graph.py`，由 `_cypher.py` 里的小型 Cypher 解释器驱动）和 Neo4j。所选的 Neo4j 不可达时静默降级，不抛错。
@@ -161,7 +161,7 @@ declare_claim(content, cites_artifact_aliases={"artifact1": artifact_id}, …)
 - 走到 `max_hops`（默认 8）仍未到终点 → `truncated:true` + `broken:false`（链没断只是没走完，区别于断链）
 - 起点不存在 → HTTP 404（产物完全无记忆，比 broken 更严重）
 - 图不可达 → `broken:true` + `reason:"memory_graph_unreachable"`，HTTP 200（降级不崩，与所有 read 端点一致）
-- sidecar 拒绝查询（非 2xx，例如本地 work 预算耗尽时的 HTTP 503 `memory_graph_query_limit`）→ `broken:true`，浏览器侧仍是 HTTP 200，`reason` 透传 sidecar 的 `detail.code`；`memory_graph_unreachable` 只表示网络不可达，避免把"服务健康但查询过重"误报成服务挂了。消费方把 `memory_graph_query_limit` 当作暂时不可用、而不是"节点不存在"：计算复核会给出 inconclusive 而不再报 "provenance marker missing"，桌面端显示可重试的记忆服务错误，而不是"未找到"或空溯源；Web 端记忆图展开器把预算拒绝显示为"繁忙，请稍后重试"，而不是"暂无可展开的子节点"
+- sidecar 拒绝查询（非 2xx，例如本地 work 预算耗尽时的 HTTP 503 `memory_graph_query_limit`）→ `broken:true`，浏览器侧仍是 HTTP 200，`reason` 透传 sidecar 的 `detail.code`；`memory_graph_unreachable` 只表示网络不可达，避免把"服务健康但查询过重"误报成服务挂了。消费方把 `memory_graph_query_limit` 当作暂时不可用、而不是"节点不存在"：计算复核会给出 inconclusive 而不再报 "provenance marker missing"，桌面端显示可重试的记忆服务错误，而不是"未找到"或空溯源。
 
 reviewer 据返回的 `broken` 派生 `decision`：`broken:false` → `ACCEPT_AND_PROCEED`；`broken:true` 或 `truncated:true` → `REVISE_AND_RETRY`。**接口只输出 `broken`，不输出 verdict/decision**——后者是 reviewer agent 内部的事，保持"只要接口、不要 specialist 决策逻辑"的边界。
 
@@ -215,7 +215,7 @@ reviewer 据返回的 `broken` 派生 `decision`：`broken:false` → `ACCEPT_AN
 
 浏览器只读，全部反向代理到 sidecar；功能关闭（client=null）返回空结果 + `reason:"memory_graph_disabled"`；传输失败返回 `reason:"memory_graph_unreachable"`；内部令牌被拒返回 `reason:"memory_graph_unauthorized"`。桌面端记忆卡片额外提供一条写路径——删除单条 Evidence 记录——经已鉴权路由完成，并以明确状态拒绝而不是返回空载荷：
 
-| 方法 + 路径 | 客户端方法（`apps/web/src/api/`） |
+| 方法 + 路径 | 客户端方法（`apps/desktop/src/api/`） |
 |-------------|--------------------------------------|
 | `GET /api/memory/subgraph?session_id=` | `getMemorySubgraph` |
 | `POST /api/memory/query/match` | `queryMemoryMatch` |

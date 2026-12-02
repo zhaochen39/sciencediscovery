@@ -9,7 +9,6 @@
  * Credentials: synthetic model key only; API token used only for the specified loopback product.
  * CostSideEffects: no paid calls; exact UUID-owned model/project/MCP records removed; existing defaults and records preserved.
  * Run: E2E_BASE_URL=http://127.0.0.1:4420 E2E_API_TOKEN=<local token> E2E_STARTUP_COMMAND='<actual startup>' node test/api/jiuwen-configuration-on-demand.mjs
- * --browser prepares an owned session and keeps fixtures alive for a CUA browser journey; SIGTERM cleans its exact records.
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -193,20 +192,7 @@ try {
     const modelOrigin = await listen(modelServer);
     model = await api("/api/models", { name: marker, model: marker, baseUrl: `${modelOrigin}/v1`, apiToken: key, apiProtocol: "openai-chat-completions", apiVariant: "openai", proxyPolicy: "none" });
   });
-  if (process.argv.includes("--browser")) {
-    const fixtures = [];
-    for (const mode of ["ALLOW", "DECLINE", "STOP"]) {
-      const session = await createSession(mode);
-      fixtures.push({ mode, sessionId: session.id, projectId: session.projectId,
-        url: `${origin}/projects/${session.projectId}/sessions/${session.id}?panel=open`,
-        prompt: `${mode}: 使用 ${marker} 资料源获取一条研究结果，然后给出结果。请在主 Agent 中完成，不使用子 Agent。` });
-    }
-    const info = { sha, marker, directory, fixtures, sourceId: source.sourceId,
-      statsUrl: `${model.baseUrl?.replace(/\/v1$/, "") ?? `http://127.0.0.1:${modelServer.address().port}`}/fixture-stats` };
-    console.log(JSON.stringify(info));
-    await new Promise(resolve => process.once("SIGTERM", resolve));
-    outcome = "BROWSER_EVIDENCE_SEPARATE";
-  } else {
+  {
     await step("Discover one resource, show a card and pause before mutation", async () => {
       const session = await createSession("ALLOW"); const { run, card } = await start(session, "ALLOW");
       assert.equal(toolCalls, 0); assert.equal(card.state, "awaiting_confirmation");

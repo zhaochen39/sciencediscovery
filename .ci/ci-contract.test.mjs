@@ -17,7 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 
@@ -28,8 +28,8 @@ import {
   utContractProblems,
   workspaceProjects,
 } from "./ci-contract.mjs";
-import * as catalog from "./test-catalog.mjs";
 import { prepareRealE2EResults } from "./prepare-real-e2e-results.mjs";
+import * as catalog from "./test-catalog.mjs";
 import { coverageSourceMapStep, resultsLabel } from "../test/support/tagged/shared.mjs";
 
 // Repository-local, like the other script tests, so a fixture never lands
@@ -40,7 +40,7 @@ test("coverage source-map preparation selects TypeScript workspaces, not source-
   await mkdir(testRoot, { recursive: true });
   const root = await mkdtemp(join(testRoot, "coverage-projects-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  for (const directory of ["packages/network", "packages/model", "services/api", "config", "apps/web"]) {
+  for (const directory of ["packages/network", "packages/model", "services/api", "config"]) {
     await mkdir(join(root, directory), { recursive: true });
     await writeFile(join(root, directory, "package.json"), "{}");
     if (directory !== "packages/network") await writeFile(join(root, directory, "tsconfig.json"), "{}");
@@ -60,64 +60,6 @@ test("coverage source-map preparation does not run an unfiltered command without
   assert.equal(coverageSourceMapStep(root), undefined);
 });
 
-for (const runtimeKind of ["relative", "absolute"]) {
-  test(`E2E exports one absolute data directory for ${runtimeKind} runtime paths`, async (t) => {
-    await mkdir(testRoot, { recursive: true });
-    const root = await mkdtemp(join(testRoot, "e2e runtime "));
-    t.after(() => rm(root, { force: true, recursive: true }));
-    for (const directory of [".ci", ".e2e/node_modules", "scripts", "test", "bin"]) {
-      await mkdir(join(root, directory), { recursive: true });
-    }
-    await writeFile(join(root, ".ci/run-e2e.sh"), await readFile(join(defaultRepositoryRoot, ".ci/run-e2e.sh")));
-    await writeFile(join(root, ".e2e/package.json"), "{}");
-    await writeFile(join(root, "test/check-e2e-meta.mjs"), "// No browser or metadata collection in this fixture.\n");
-    const executable = (file, body) => writeFile(join(root, file), `#!/usr/bin/env bash\nset -eu\n${body}\n`, { mode: 0o755 });
-    // Exercise the real entry script, replacing only services and external tools.
-    // The stack writes a marker before npm changes cwd, just as the shell fixture does.
-    await executable("scripts/start-stack.sh", `
-mkdir -p "$SCIENCE_DISCOVERY_DATA_DIR"
-printf started > "$SCIENCE_DISCOVERY_DATA_DIR/started.txt"
-printf '%s' "$SCIENCE_DISCOVERY_DATA_DIR" > "$PROBE_STACK"
-exec sleep 30`);
-    await executable("bin/curl", 'test -f "$PROBE_STACK"');
-    await executable("bin/ss", "exit 0");
-    await executable("bin/npm", `
-test "$1" = --prefix
-cd "$2"
-node -e 'const fs = require("node:fs"), path = require("node:path");
-fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
-  startup: process.env.E2E_STARTUP_COMMAND,
-  cwd: process.cwd(), data: process.env.SCIENCE_DISCOVERY_DATA_DIR,
-  reports: process.env.E2E_JOURNEY_REPORTS, output: process.env.E2E_OUTPUT_DIR,
-  marker: fs.existsSync(path.resolve(process.env.SCIENCE_DISCOVERY_DATA_DIR, "started.txt"))
-}));'`);
-    const runtime = runtimeKind === "relative" ? ".tmp/runtime with spaces" : join(root, ".tmp/absolute runtime");
-    const result = spawnSync("bash", [join(root, ".ci/run-e2e.sh"), "mocked"], {
-      cwd: root,
-      env: {
-        ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`,
-        CI_E2E_BACKEND: "legacy", CI_E2E_FIXTURE: "standard", CI_E2E_PREPARED: "1", CI_E2E_PREPARE_ONLY: "0",
-        E2E_STARTUP_COMMAND: "", CI_E2E_BROWSERS_DIR: "", CI_E2E_STACK_TIMEOUT_SECONDS: "5",
-        CI_RUNTIME_DIR: runtime, CI_RESULTS_DIR: ".tmp/results with spaces",
-        PROBE_STACK: join(root, "stack-data.txt"), PROBE_BROWSER: join(root, "browser-data.json"),
-      },
-      encoding: "utf8", timeout: 15_000,
-    });
-    assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`);
-    const browser = JSON.parse(await readFile(join(root, "browser-data.json"), "utf8"));
-    assert.equal(browser.startup, "./scripts/start-stack.sh --mode local --no-jiuwenswarm --no-node-build");
-    assert.equal(browser.cwd, join(root, ".e2e"));
-    assert.ok(isAbsolute(browser.data), "Playwright must not receive a relative data directory");
-    assert.equal(browser.data, resolve(root, runtime, "data"));
-    assert.equal(await readFile(join(root, "stack-data.txt"), "utf8"), browser.data);
-    assert.equal(browser.marker, true, "Playwright must see the marker written by the stack");
-    assert.equal(browser.reports, join(root, ".tmp/results with spaces/e2e-legacy/journey-reports"));
-    // Written as each test ends, not copied at exit: a cancelled job is killed before its exit trap finishes.
-    assert.equal(browser.output, join(root, ".tmp/results with spaces/e2e-legacy/test-results"));
-  });
-}
-
-/** A structured clone of the real catalog that a test can then break. */
 function mutableCatalog() {
   return {
     layers: structuredClone(catalog.layers),
@@ -141,7 +83,7 @@ async function workspaceFixture(t, testFiles) {
   await writeFile(join(root, "package.json"), JSON.stringify({
     scripts: {
       "ci:l1": "node test/support/tagged/shared.mjs run --profile l1 --slice l1",
-      "ci:e2e": "node test/support/tagged/shared.mjs run --slice e2e",
+      "ci:e2e": "node .ci/run-desktop-e2e.mjs mocked",
       "ci:st": "node .ci/run-layer.mjs st",
       "ci:ut": "node .ci/run-layer.mjs ut",
     },
@@ -152,7 +94,6 @@ async function workspaceFixture(t, testFiles) {
   for (const name of testFiles) await writeFile(join(root, "services", "runner", name), "// a test\n");
   return root;
 }
-
 
 test("the checked-in catalog satisfies the whole CI contract", async () => {
   await assertCiContract();
@@ -243,10 +184,10 @@ test("a second UT entry point is rejected", async (t) => {
 test("an entry point that drifts off the shared runner is rejected", async (t) => {
   const root = await workspaceFixture(t, []);
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  manifest.scripts["ci:e2e"] = "bash .ci/run-e2e.sh";
+  manifest.scripts["ci:e2e"] = "bash .ci/removed-browser-runner.sh";
   await writeFile(join(root, "package.json"), JSON.stringify(manifest));
   const problems = await utContractProblems(catalog, root);
-  assert.match(problems.join("\n"), /script ci:e2e must run node test\/support\/tagged\/shared\.mjs run --slice e2e/);
+  assert.match(problems.join("\n"), /script ci:e2e must run node \.ci\/run-desktop-e2e\.mjs mocked/);
 });
 
 test("an entry point's arguments reach the shared runner, also behind the JiuwenSwarm wrapper", () => {
@@ -325,7 +266,7 @@ test("every artifact upload from a dot-directory includes hidden files", async (
   const fromDotDirectories = uploads.filter(throughDotDirectory);
   assert.deepEqual(fromDotDirectories.filter((upload) => !upload.hidden).map((upload) => `${upload.file}: ${upload.name}`), []);
   // Not vacuous: the layers' results are among the uploads it checked.
-  for (const name of ["Upload UT results", "Upload ST results", "Upload E2E results"]) {
+  for (const name of ["Upload UT results", "Upload ST results", "Upload combined E2E results"]) {
     assert.ok(fromDotDirectories.some((upload) => upload.name === name), `${name} was not found`);
   }
   // And it catches the step as it was.
@@ -394,58 +335,6 @@ test("a later job downloads the artifact from the latest attempt", async () => {
   assert.ok(downloads.has("ut-coverage") && downloads.has("st-coverage"));
   const missing = [...downloads].filter((name) => !uploads.some((upload) => upload.artifact === name && upload.overwrite));
   assert.deepEqual(missing, []);
-});
-
-const scoreUploadPath = ".tmp/real-e2e-results";
-
-test("real E2E uploads only staged scores and keeps complete evidence separately", async () => {
-  const directory = join(defaultRepositoryRoot, ".github", "workflows");
-  let checked = 0;
-  for (const file of (await readdir(directory)).filter((name) => /\.ya?ml$/.test(name))) {
-    const jobs = workflowJobs(await readFile(join(directory, file), "utf8"));
-    for (const [jobId, job] of Object.entries(jobs)) {
-      const uploads = artifactUploads(job);
-      const scores = uploads.filter((upload) => upload.artifact?.startsWith("real-e2e-results-"));
-      const evidence = uploads.filter((upload) => upload.artifact?.startsWith("real-e2e-evidence-"));
-      if (!scores.length && !evidence.length) continue;
-      const label = `${file}: ${jobId}`;
-      assert.equal(scores.length, 1, `${label}: one score upload required`);
-      assert.equal(evidence.length, 1, `${label}: one diagnostic upload required`);
-      assert.deepEqual(scores[0].paths, [scoreUploadPath]);
-      assert.deepEqual(evidence[0].paths, [".ci-results"]);
-      for (const upload of [...scores, ...evidence]) {
-        assert.equal(upload.always, true, `${label}: upload even when tests fail`);
-        assert.equal(upload.hidden, true, `${label}: hidden result directories must be included`);
-        assert.equal(upload.retention, 7);
-        assert.equal(upload.missing, "warn");
-        assert.deepEqual(upload.excluded, []);
-      }
-      assert.match(job, /- name: Stage real E2E scores\n\s+if: always\(\)\n\s+run: node \.ci\/prepare-real-e2e-results\.mjs/);
-      assert.ok(job.indexOf("run: node .ci/prepare-real-e2e-results.mjs") < job.indexOf("name: real-e2e-results"));
-      checked++;
-    }
-  }
-  assert.ok(checked > 0, "no real E2E uploads checked");
-});
-
-test("no workflow gives UT a worker count of its own", async () => {
-  // The scheduler's one default is the GitHub runner's; a local `pnpm ci:ut` uses it too.
-  const directory = join(defaultRepositoryRoot, ".github", "workflows");
-  for (const name of await readdir(directory)) {
-    assert.doesNotMatch(await readFile(join(directory, name), "utf8"), /CI_UT_WORKERS/, name);
-  }
-});
-
-test("mocked E2E keeps the complete HTML and results upload", async () => {
-  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
-  const upload = artifactUploads(workflowJobs(ci)["merge-gate"]).find((item) => item.artifact === "e2e-results");
-  assert.ok(upload);
-  assert.deepEqual(upload.paths, [".ci-results"]);
-  assert.deepEqual(upload.excluded, []);
-  assert.equal(upload.hidden, true);
-  assert.equal(upload.condition, "${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' }}");
-  assert.equal(upload.missing, "warn");
-  assert.equal(upload.retention, 14);
 });
 
 test("Windows distribution gate builds the native Electron installer", async () => {
@@ -558,6 +447,8 @@ test("the GitCode upload keeps the storage response body out of its status file"
   assert.match(put, /> "result-\$name\.txt"/,
     "the -w status fields must stay the only content of result-<name>.txt");
 });
+
+const scoreUploadPath = ".tmp/real-e2e-results";
 
 async function filesBelow(root, relative = "") {
   const files = [];

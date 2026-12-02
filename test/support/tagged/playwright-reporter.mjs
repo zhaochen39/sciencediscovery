@@ -13,42 +13,65 @@
 // limitations under the License.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { basename, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fileDigest, validatePlan, canonical } from './plan.mjs';
+import { fileDigest, validatePlan } from './plan.mjs';
+import { assertPlaywrightCatalog } from './playwright-selection.mjs';
 import { normalizeTags } from './tags.mjs';
 import { hostPlatform, hostArch } from './environment.mjs';
-import { backendName, assertMockedOrder } from './execution.mjs';
+import { backendName } from './execution.mjs';
 import { PROVIDER_FAULT, detectProviderFaultFromErrors } from './provider-fault.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+// Historical identities keep the original research order and dashboard keys.
+// Desktop smoke has its own workflow job and is outside this catalog.
+const migratedSources = new Map(Object.entries({
+  'biomnibench-da.real.spec.ts': 'biomnibench-da-swarm.spec.ts',
+  'deepresearchbench.real.spec.ts': 'deepresearchbench-swarm.spec.ts',
+  'evolve-compression.real.spec.ts': 'evolve-compression-real.spec.ts',
+  'evolve-openevolve.real.spec.ts': 'evolve-openevolve-real.spec.ts',
+  'evolve-rubric.real.spec.ts': 'evolve-rubric-real.spec.ts',
+  'evolve-srbench.real.spec.ts': 'desktop-evolve-srbench-real.spec.ts',
+  'issue-67-34-inline-cards.real.spec.ts': 'issue-67-34-inline-cards.spec.ts',
+  'journey-basic-real-api.real.spec.ts': 'journey-basic-real-api.spec.ts',
+  'journey-idea-tree-real.real.spec.ts': 'journey-idea-tree-real.spec.ts',
+  'journey-real-request.real.spec.ts': 'journey-real-request.spec.ts',
+  'journey-runner-recovery-real.real.spec.ts': 'journey-runner-recovery-real.spec.ts',
+  'literature-review-immune-liver.real.spec.ts': 'desktop-literature-review-immune-liver-real.spec.ts',
+  'memory-declare.real.spec.ts': 'memory-declare-real.spec.ts',
+  'research-team.real.spec.ts': 'science-research-team-real.spec.ts',
+  'reviewer.real.spec.ts': 'reviewer-real.spec.ts',
+}));
+
 function descriptor(test) {
+  if (test.tags.includes('@desktop-smoke')) return undefined;
   const source = relative(root, test.location.file).replaceAll('\\','/');
-  return { id: `playwright:${source}::${test.titlePath().filter(Boolean).map(encodeURIComponent).join('/')}`,
-    source, sourceHash: fileDigest(readFileSync(resolve(root, source))), runner: 'playwright',
+  const historical = migratedSources.get(basename(source));
+  const desktopTitle = test.titlePath().filter(Boolean);
+  const identity = historical ? ['real', historical, ...desktopTitle.slice(2)] : desktopTitle;
+  const identitySource = historical ? `test/${historical}` : source;
+  return { id: `playwright:${identitySource}::${identity.map(encodeURIComponent).join('/')}`,
+    source, desktopTitle, sourceHash: fileDigest(readFileSync(resolve(root, source))), runner: 'playwright',
     requirements: test.annotations.filter(a=>a.type==='capability').map(a=>a.description).sort(),
     tags: normalizeTags(test.tags.filter(t=>t.startsWith('@') && t.includes(':')).map(t=>t.slice(1))) };
 }
 export default class TaggedReporter {
   results = []; errors = []; entries = new Map();
-  onBegin(config, suite) {
-    const tests=suite.allTests();
-    const catalog=tests.map(descriptor);
+  onBegin(_config, suite) {
+    const tests = suite.allTests();
+    const catalog = tests.map(descriptor).filter(Boolean);
     if (process.env.SCIENCE_TAG_PW_CATALOG) {
       writeFileSync(process.env.SCIENCE_TAG_PW_CATALOG, JSON.stringify({catalog},null,2));
       return;
     }
     const plan=validatePlan(JSON.parse(readFileSync(process.env.SCIENCE_TAG_PLAN,'utf8')));
-    this.entries=new Map(plan.entries.filter(e=>e.runner==='playwright').map(e=>[e.id,e]));
-    for (const d of catalog) {
-      const e=this.entries.get(d.id);
-      if(!e || e.sourceHash!==d.sourceHash || canonical(e.tags)!==canonical(d.tags) || canonical(e.requirements)!==canonical(d.requirements)) throw new Error(`COLLECTION_DRIFT: ${d.id}`);
-    }
-    if(catalog.length!==this.entries.size) throw new Error('PLAYWRIGHT_PLAN_MISMATCH');
-    assertMockedOrder(catalog, config);
+    const entries = plan.entries.filter(entry => entry.runner === 'playwright');
+    if (tests.length !== catalog.length) throw new Error('PLAYWRIGHT_PLAN_MISMATCH: collected Desktop smoke in a scheduled shard');
+    assertPlaywrightCatalog(entries, catalog);
+    this.entries = new Map(entries.map(entry => [entry.id, entry]));
   }
   onTestEnd(test,result) {
-    const d=descriptor(test), e=this.entries.get(d.id);
-    if(!e) { this.errors.push(`UNEXPECTED_RESULT: ${d.id}`);return; }
+    const d = descriptor(test), e = this.entries.get(d?.id);
+    if (!e) { this.errors.push(`UNEXPECTED_RESULT: ${d?.id ?? test.title}`); return; }
     const errors=result.errors.map(error=>error.message);
     // A live-model case that failed on a transient gateway fault is not the
     // product's failure. The provider's own words stay in `errors`; only the
@@ -62,7 +85,10 @@ export default class TaggedReporter {
       actualBackend:backendName(process.env.CI_E2E_BACKEND ?? 'jiuwenswarm'),
       errors});
   }
-  onError(error) { this.errors.push(error.message); }
+  onError(error) {
+    if (process.env.SCIENCE_TAG_PW_CATALOG) console.error(error.message);
+    this.errors.push(error.message);
+  }
   onEnd() {
     if(process.env.SCIENCE_TAG_PW_CATALOG) return;
     writeFileSync(process.env.SCIENCE_TAG_PW_REPORT,JSON.stringify({results:this.results,errors:this.errors},null,2));
