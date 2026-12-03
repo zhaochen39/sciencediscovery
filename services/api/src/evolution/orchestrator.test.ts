@@ -1128,9 +1128,10 @@ test("a finished search that publishes nothing names its reason in the log", asy
   const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
   await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
 
+  const expected = `event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`;
+  await waitFor(async () => (await readFile(resolve(logDir, "logs", "api.log"), "utf8")).includes(expected),
+    "the publication skip to be logged after the run settles");
   assert.deepEqual(published, []);
-  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
-  assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`));
 });
 
 test("a budget stop logs that nothing was published", async () => {
@@ -1152,6 +1153,7 @@ test("a budget stop logs that nothing was published", async () => {
   const run = await orchestrator.start({ goal: goal(6, { maxTokens: 4_000 }), sessionId: "s1" });
   await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the token gate");
 
-  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
-  assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`));
+  const expected = `event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`;
+  await waitFor(async () => (await readFile(resolve(logDir, "logs", "api.log"), "utf8")).includes(expected),
+    "the budget stop publication skip to be logged");
 });
