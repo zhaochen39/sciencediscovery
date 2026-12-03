@@ -236,6 +236,13 @@ test.describe("issue-67-34-inline-cards.spec", {
       await expect(detail).toHaveCount(0);
       await screenshot(page, info, "04-after-reload.png");
 
+      // Switching away needs a second Session to land on, and the `+` writes an
+      // untitled one. That draft is a page, not a row: the column lists a
+      // Session only once a message has named it (`withConversation`, and the
+      // test that pins it in `tests/session-order.test.ts`), because a row for
+      // every button press would arrive before the reader has asked anything.
+      // So the draft is asserted where it is visible — the header and the empty
+      // transcript — and the column keeps its one row for the fixture Session.
       const activeProject = page.locator(".side-row.side-project.is-active");
       await activeProject.hover();
       const projectSessions = `/api/projects/${encodeURIComponent(fixture.project.id)}/sessions`;
@@ -245,7 +252,10 @@ test.describe("issue-67-34-inline-cards.spec", {
         activeProject.locator(".is-add").click(),
       ]);
       expect(created.ok()).toBe(true);
-      await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText(/^(未命名会话|Untitled session)$/);
+      await expect(page.locator(".task-head-title")).toHaveText(/^(未命名会话|Untitled session)$/);
+      // No Session row is open now, which is the same statement from the
+      // column's side: the draft above has no row to carry `is-active`.
+      await expect(page.locator(".side-row.side-sub.is-active")).toHaveCount(0);
       await expect(conversation.locator(".message.user")).toHaveCount(0);
       await selectSession(page, fixture);
       await assertReplay();
