@@ -33,6 +33,7 @@ import {
   requireStack,
   seedToken,
   sendMessage,
+  showSidebar,
   waitForRun,
   type RealFixture,
   type RealRun,
@@ -109,6 +110,9 @@ async function reloadSession(page: Page, fixture: RealFixture, runs: RealRun[]) 
   const [, responses] = await Promise.all([
     (async () => {
       await page.reload();
+      // The subagent detail opened earlier lives in the right panel, and that
+      // preference outlives the reload; ask the column back before selecting.
+      await showSidebar(page);
       await selectSession(page, fixture);
     })(),
     Promise.all(replayReads),

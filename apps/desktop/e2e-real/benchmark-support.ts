@@ -24,6 +24,7 @@ import {
   requireStack,
   seedToken,
   sendMessage,
+  showSidebar,
 } from "./support.js";
 
 export { API_ORIGIN, api, requireModelSource, seedToken };
@@ -63,6 +64,7 @@ export async function openProjectSession(
   fixture: { session: { title: string } },
 ): Promise<void> {
   await page.goto("/");
+  await showSidebar(page);
   const row = page.locator(".side-session", { hasText: fixture.session.title });
   await expect(row.first()).toBeVisible();
   await row.first().click();

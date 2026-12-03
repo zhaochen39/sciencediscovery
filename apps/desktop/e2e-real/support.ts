@@ -290,6 +290,25 @@ export async function cleanupFixture(fixture: RealFixture | undefined): Promise<
 }
 
 /**
+ * Bring the task column back.
+ *
+ * Desktop gives the column to the right panel: `taskSidebar = sidebarOpen &&
+ * !panelOpen` in `App.tsx` drops the whole Sidebar from the tree while the
+ * panel is open, so no `.side-session` row exists to click. That panel flag is
+ * a persisted preference (`RIGHT_PANEL_STORAGE_KEY`), so a journey that opens
+ * the panel and then reloads comes back with the panel still owning the column.
+ * The 显示侧栏 control is the way back, and it folds the panel away as it goes.
+ */
+export async function showSidebar(page: Page): Promise<void> {
+  // `.side-toggle` is drawn by whichever head is on screen, so seeing it means
+  // the shell has repainted and the one-shot count below is not a guess.
+  await expect(page.locator(".side-toggle").first()).toBeVisible({ timeout: 60_000 });
+  const expand = page.getByRole("button", { name: /^(显示侧栏|Show sidebar)$/ });
+  if (await expand.count()) await expand.first().click();
+  await expect(page.locator(".side-session").first()).toBeVisible();
+}
+
+/**
  * Open the created Session through the app.
  *
  * Boot resumes the most recent Session, but the row is clicked explicitly so
@@ -297,6 +316,9 @@ export async function cleanupFixture(fixture: RealFixture | undefined): Promise<
  */
 export async function openSession(page: Page, fixture: RealFixture): Promise<void> {
   await page.goto("/");
+  // A navigation keeps the panel-open preference, so the column can be missing
+  // even on a fresh load.
+  await showSidebar(page);
   const row = page.locator(".side-session", { hasText: fixture.session.title });
   await expect(row.first()).toBeVisible();
   await row.first().click();

@@ -185,7 +185,11 @@ test.describe("Idea Tree real research", { tag: ["@isolation:global", "@category
       await journey.step("Reload the session", "The API still returns the same completed research after a reload", async () => {
         await page.reload();
         const title = fixture!.session.title;
-        await page.locator(".side-session", { hasText: title }).first().click();
+        // Desktop folds the sidebar away while the right panel owns the column,
+        // and boot resumes the most recent Session, so asserting the head is the
+        // faithful equivalent of re-selecting the row here. The research card is
+        // drawn at the transcript's foot, not in the panel, so it is reachable
+        // whichever column the reload restored.
         await expect(page.locator(".task-head-title")).toHaveText(title);
         await researchCard.click();
         await expect(researchPanel).toBeVisible();
