@@ -38,6 +38,25 @@ The reviewer must not rewrite the report. Explicitly name evidence_brief.md in t
 }
 
 /**
+ * Name what the team was still doing when the deadline expired. The deadline is
+ * a budget for the product's own work, so a failed gate has to show whether the
+ * coordinator stopped progressing or the gateway starved every specialist turn.
+ */
+function subagentProgress(children: any[], started: number, finished: number): string {
+  const counts = new Map<string, number>();
+  for (const child of children) counts.set(child.status ?? "unknown", (counts.get(child.status ?? "unknown") ?? 0) + 1);
+  const tally = [...counts].map(([status, count]) => `${status}=${count}`).join(" ") || "none";
+  const ended = children.map((child) => Date.parse(String(child.finishedAt ?? ""))).filter((time) => Number.isFinite(time));
+  const last = ended.length
+    ? `last child finished ${Math.round((Math.max(...ended) - started) / 60_000)} of ${Math.round((finished - started) / 60_000)} minutes in`
+    : "no child finished";
+  const failed = children.filter((child) => child.error)
+    .map((child) => `${child.specialistId}: ${String(child.error).slice(0, 120)}`);
+  const errors = failed.length ? `; child errors: ${failed.slice(0, 3).join(" | ")}` : "";
+  return `${children.length} subagents [${tally}], ${last}${errors}`;
+}
+
+/**
  * E2E-META
  * Purpose: TC-E2E-01 validates built-in research-team reuse with a managed extension, custom Specialist and HTTP MCP signoff.
  * Steps:
@@ -145,8 +164,10 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
     metrics.generation_duration_ms = Date.now() - started;
     metrics.budget_exceeded = metrics.run_status === "budget_exhausted";
     metrics.cancel_requested = metrics.budget_exceeded;
-    // Session shutdown records cancel outcome in metrics.shutdown; HTTP status is not always available.
+    // Session shutdown records the cancel outcome in metrics.shutdown; the cancel
+    // POST's own HTTP status is not surfaced, so the shutdown verdict is the evidence.
     metrics.cancel_http_status = null;
+    metrics.cancel_shutdown_status = metrics.shutdown?.status ?? null;
     // Persist timeout attribution before delivery collection can throw.
     if (metrics.budget_exceeded) metrics.integration = "timed_out";
     await save("team-metrics.json", metrics);
@@ -171,7 +192,7 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
     children = await api<any[]>(`${prefix}/subagents`).catch(() => children);
     await save("team-children.json", children); await save("signoff-calls.json", checker.calls);
     expect(metrics.budget_exceeded,
-      `Team run exceeded ${budget}ms budget after ${metrics.generation_duration_ms}ms; cancel requested=${metrics.cancel_requested}, HTTP=${metrics.cancel_http_status}, observed delivery=${delivery.status}, run=${delivery.run_status}`
+      `Team run exceeded its ${Math.round(budget / 60_000)}-minute (${budget}ms) budget after ${metrics.generation_duration_ms}ms; cancel requested=${metrics.cancel_requested}, shutdown=${metrics.cancel_shutdown_status}, ${subagentProgress(children, started, started + metrics.generation_duration_ms)}, observed delivery=${delivery.status}, run=${delivery.run_status}`
     ).toBe(false);
     expect(metrics.run_status, "A budget-expired generation is not a passed E2E, even if partial artifacts exist").not.toBe("budget_exhausted");
     expect(delivery.status, deliveryFailureMessage(delivery)).toBe("passed");

@@ -12,7 +12,10 @@ if (['release', 'l5'].includes(plan.profile)) {
 const matrix = { include: realShards(plan).map(({name, keys}) => {
   const biomni = plan.entries.filter(e => keys.includes(e.key)).map(biomniCase).filter(Boolean);
   if (biomni.length > 1) throw new Error('Biomni requires one task per isolated worker');
-  return { shard: name, timeout: biomni.length ? 360 : name === 'basic' ? 60 : 240, biomni_case: biomni[0] ?? '' };
+  // A shard must hold both attempts of its slowest case plus the shard build:
+  // research-team's 120-minute team deadline twice, then cancellation, delivery
+  // collection and the retry accounting. Biomni keeps its longer task deadline.
+  return { shard: name, timeout: biomni.length ? 360 : name === 'basic' ? 60 : 300, biomni_case: biomni[0] ?? '' };
 }) };
 if (!matrix.include.length || matrix.include.length > 256) throw new Error('Invalid real E2E matrix size');
 appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\n`);

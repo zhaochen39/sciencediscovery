@@ -103,8 +103,10 @@ node test/sync-e2e.mjs --link
 `TEAM_JUDGE_PYTHON` defaults to `python3` and needs only the standard library.
 `E2E_TEAM_EVAL_TIMEOUT_MS` defaults to 900,000 ms, separate from the existing
 `E2E_TEAM_RUN_TIMEOUT_MS` generation deadline. Daily CI sets that deadline to
-75 minutes; the test's local default remains 75 minutes. Biomni judging now defaults to
-`rubric` (`E2E_BIOMNI_EVALUATION=off` disables it); DRB keeps its existing mode.
+120 minutes because a healthy run spends about 46 of them and a degraded model
+gateway has needed about 85; the test's local default stays at 75 minutes.
+Biomni judging now defaults to `rubric` (`E2E_BIOMNI_EVALUATION=off` disables
+it); DRB keeps its existing mode.
 Missing judge configuration is recorded as an evaluation error.
 
 Re-score a retained TC evidence directory without rerunning agents:

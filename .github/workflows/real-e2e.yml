@@ -146,7 +146,13 @@ jobs:
       E2E_DRB_RUN_TIMEOUT_MS: "3600000"
       # RACE and FACT share this deadline. Forty minutes lets citation checking finish.
       E2E_DRB_EVAL_TIMEOUT_MS: "2400000"
-      E2E_TEAM_RUN_TIMEOUT_MS: "4500000"
+      # A healthy team run spends about 46 of these minutes. On 2026-12-03 a
+      # degraded gateway tripled the dispatch latency of every model call and
+      # answered 520/522/524 often enough that the same case needed about 85
+      # minutes, so the old 75-minute deadline failed the gate twice in a row
+      # without a product defect. 120 minutes keeps a margin for that variance
+      # while a run that really stops converging still fails on the deadline.
+      E2E_TEAM_RUN_TIMEOUT_MS: "7200000"
       E2E_BIOMNI_RUN_TIMEOUT_MS: ${{ vars.E2E_BIOMNI_RUN_TIMEOUT_MS || '10800000' }}
       LLM_BACKEND: openai
       OPENAI_BASE_URL: ${{ vars.E2E_JUDGE_BASE_URL }}
