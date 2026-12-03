@@ -264,10 +264,14 @@ export function truncateHeadTail(text: string, maxBytes: number): string {
   const headBudget = Math.floor(budget / 2);
   const tailBudget = budget - headBudget;
   const buffer = Buffer.from(text);
+  let headEnd = headBudget;
+  while (headEnd > 0 && (buffer[headEnd]! & 0xc0) === 0x80) headEnd--;
+  let tailStart = buffer.length - tailBudget;
+  while (tailStart < buffer.length && (buffer[tailStart]! & 0xc0) === 0x80) tailStart++;
   return Buffer.concat([
-    buffer.subarray(0, headBudget),
+    buffer.subarray(0, headEnd),
     Buffer.from(marker),
-    buffer.subarray(buffer.length - tailBudget),
+    buffer.subarray(tailStart),
   ]).toString();
 }
 
@@ -1537,8 +1541,8 @@ export async function executeShell(
     // /bin/bash, exactly as the Seatbelt path does, and only borrows a managed
     // environment's activation paths so its interpreter resolves.
     return await (process.platform === "win32"
-      ? executeEnvironmentShell(config, request, signal, envProfile, gateways, runtime, onOutput, environmentStore)
-      : executeHostShell(config, request, signal, envProfile, gateways, runtime, onOutput));
+      ? executeEnvironmentShell(config, request, signal, envProfile, gateways, runtime, onOutput, environmentStore, networkAccess)
+      : executeHostShell(config, request, signal, envProfile, gateways, runtime, onOutput, networkAccess));
   }
 
   const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
@@ -1750,6 +1754,7 @@ async function executeEnvironmentShell(
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   environmentStore: Pick<EnvironmentStore, "capability" | "resolveRuntime"> | undefined,
+  networkAccess: import("@sciencediscovery/schema").SandboxNetworkAccess,
 ): Promise<ShellExecutionResult> {
   let resolved = runtime;
   if (!resolved) {
@@ -1774,7 +1779,7 @@ async function executeEnvironmentShell(
       ...condaActivationPaths(resolved.prefixPath),
       process.env.PATH ?? "",
     ].filter(Boolean).join(delimiter),
-  });
+  }, networkAccess);
 }
 
 /**
@@ -1792,6 +1797,7 @@ async function executeHostShell(
   gateways: EgressGatewayRegistry | undefined,
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
+  networkAccess: import("@sciencediscovery/schema").SandboxNetworkAccess,
 ): Promise<ShellExecutionResult> {
   const executable = "/bin/bash";
   try {
@@ -1808,7 +1814,7 @@ async function executeHostShell(
       ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
       process.env.PATH ?? "",
     ].filter(Boolean).join(delimiter),
-  });
+  }, networkAccess);
 }
 
 /** What a direct (unsandboxed) Shell run launches, and what provenance it reports. */
@@ -1831,6 +1837,7 @@ async function runDirectShell(
   gateways: EgressGatewayRegistry | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   source: DirectShellSource,
+  networkAccess: import("@sciencediscovery/schema").SandboxNetworkAccess,
 ): Promise<ShellExecutionResult> {
   const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
@@ -1838,7 +1845,6 @@ async function runDirectShell(
   await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
   const before = await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
-  const networkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   let chdir = workspaceRoot;
   if (request.cwd !== undefined) {
     if (isAbsolute(request.cwd)) throw new Error("cwd must be workspace-relative");
@@ -1896,7 +1902,8 @@ async function runDirectShell(
     kernelMode: "ephemeral",
     language: "shell",
     modifiedFiles,
-    networkAccessRevision: networkAccess.revision,
+    networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
+    networkAccessRevision: epochSandboxNetworkAccess(request.permissionEpoch).revision,
     networkPolicy: networkAccess.mode,
     runnerVersion: RUNNER_VERSION,
     sandbox: "none",

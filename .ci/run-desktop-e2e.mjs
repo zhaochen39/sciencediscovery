@@ -9,8 +9,8 @@ const [mode] = process.argv.slice(2);
 const startedAt = new Date().toISOString();
 
 async function run() {
-  if (!["mocked", "ui-st", "real"].includes(mode)) {
-    console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|real");
+  if (!["mocked", "ui-st", "real", "round2-system", "round2-native", "round2-macos", "round2-store-ui"].includes(mode)) {
+    console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|real|round2-system|round2-native|round2-macos|round2-store-ui");
     return 2;
   }
   const root = resolve(process.env.CI_RESULTS_DIR || ".ci-results");
@@ -37,14 +37,24 @@ async function run() {
     if (process.env.CI_ALLOW_REAL !== "1") missing.unshift("CI_ALLOW_REAL=1");
     if (missing.length) return block(`requires ${missing.join(", ")}`);
   }
+  // Cross-branch Store evidence has an explicit production-backend dependency;
+  // it is not part of the 141-case client/Electron gate or default selection.
+  if (mode === "round2-store-ui") {
+    const backendRoot = process.env.ROUND2_API_ROOT?.trim();
+    if (!backendRoot) return block("requires ROUND2_API_ROOT pointing to the compiled data-ci production backend");
+    if (!existsSync(resolve(backendRoot, "services/api/dist/server.js"))) return block("ROUND2_API_ROOT has no compiled services/api/dist/server.js");
+  }
+  if (mode === "round2-macos" && process.platform !== "darwin") return block("requires a real macOS host, native Electron and a signed-in graphical desktop; no Windows platform substitution");
   const cli = resolve(".e2e/node_modules/playwright/cli.js");
   if (!existsSync(cli)) return block("Playwright is not installed in .e2e");
-  const config = resolve(`apps/desktop/e2e${mode === "real" ? "-real" : ""}/playwright.config.ts`);
+  const config = resolve(mode.startsWith("round2-")
+    ? `apps/desktop/e2e/${mode}.config.ts`
+    : `apps/desktop/e2e${mode === "real" ? "-real" : ""}/playwright.config.ts`);
   const args = [cli, "test", "--config", config, "--output", resolve(resultDir, "test-results")];
   if (mode === "ui-st") args.push("--grep", "@ui-st");
   const playwright = (output, extra = []) => spawnSync(process.execPath, [...args, ...extra], {
     stdio: "inherit",
-    env: { ...process.env, CI: "1", CI_RESULT_FILE: output, PLAYWRIGHT_GREP: "" },
+    env: { ...process.env, CI: "1", CI_RESULT_FILE: output, ROUND2_EVIDENCE_DIR: process.env.ROUND2_EVIDENCE_DIR || resultDir, PLAYWRIGHT_GREP: "" },
   });
   const read = (path) => JSON.parse(readFileSync(path, "utf8"));
   let plan = { suites: [] };

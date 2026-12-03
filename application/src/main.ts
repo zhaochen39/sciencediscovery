@@ -2410,6 +2410,20 @@ void app.whenReady().then(async () => {
     void mainWindow?.loadFile(join(distDir, "wizard.html"));
     SD_PERF("wizard-mode-enter");
   } else {
+    // The signed-in SPA can reopen model setup after the shell wizard is done.
+    // Its Back action still runs the environment check. Read the current
+    // backend here rather than the retired wizard's idle/spawn state.
+    ipcMain.handle("sd-shell:wizard-backend-status", async () => {
+      const endpoints = currentEndpoints;
+      const healthy = endpoints ? await waitHealthy(endpoints.health, 1_000, fetch) : false;
+      return { status: healthy ? "healthy" : startupFlowInFlight ? "starting" : "failed", epoch: endpoints?.epoch ?? null };
+    });
+    ipcMain.handle("sd-shell:wizard-self-check", async () => {
+      const base = wizardApiBase();
+      if (!base) throw new Error("后端尚未就绪，请稍候重试。");
+      const token = readToken(effectiveDataDir(process.env, persistedWizard)) ?? "";
+      return runSelfCheck(base, token, wizardRunnerBase(), fetch);
+    });
     // The window shows the local loading page while we probe and (if needed)
     // cold-start the stack; loadUi replaces it once healthy.
     // Extracted into startupFlow so the loading page's retry button reruns

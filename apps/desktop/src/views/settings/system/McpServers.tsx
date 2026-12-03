@@ -369,8 +369,16 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   const submit = async (form: HTMLFormElement) => {
     if (!current || busy || importOpen && importError) return;
     if (current.name.trim() === "") { setFailure(TEXT.settings.system.mcp.nameRequired); return; }
-    const problem = secretProblem(current.transport === "stdio" ? current.envRows : current.headerRows);
-    if (problem) { setFailure(problem); return; }
+    const secretRows = current.transport === "stdio" ? current.envRows : current.headerRows;
+    const problem = secretProblem(secretRows);
+    if (problem) {
+      setFailure(problem);
+      if (problem === TEXT.settings.system.mcp.secretRenameRequired) {
+        const index = secretRows.findIndex(row => row.originalKey !== undefined && row.originalKey !== row.key.trim() && row.value === "");
+        form.querySelectorAll(".mcp-secret-row")[index]?.querySelector<HTMLInputElement>('input[type="password"]')?.focus();
+      }
+      return;
+    }
     if (!form.reportValidity()) return;
     // Every hidden batch entry is checked before the first write.
     if (importOpen && importEntries && importEntries.length > 1) {
@@ -400,6 +408,18 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     setBusy(true); setFailure(undefined);
     try {
       const saved = await saveMcpServer(client, inputOf(current), current.id);
+      // A reader can reopen the form before the catalog reload returns. Keep
+      // the server-confirmed secret-key map so removed keys cannot reappear as
+      // null credentials in that next draft.
+      const base = loaded.value;
+      if (base) {
+        const previous = servers ?? base.custom;
+        const custom = previous.some(server => server.id === saved.id)
+          ? previous.map(server => server.id === saved.id ? saved : server)
+          : [...previous, saved];
+        writeSettingsCache(client, "mcp-servers", { ...base, custom });
+        setDiscovery({ base, servers: custom });
+      }
       let checkedProblem: string | undefined;
       if (!editing) {
         try { checkedProblem = testProblem(await testMcpServer(client, saved.id)); }

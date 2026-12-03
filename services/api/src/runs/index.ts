@@ -2672,6 +2672,7 @@ async function executeAgentRun(
         ...(Object.keys(event.args).length ? { args: structuredClone(event.args) } : {}),
         id: event.toolCallId,
         name: event.toolName,
+        outputStream: toolOutputStreamId(event.toolCallId),
         status: "running",
       };
       traces.set(trace.id, trace);
@@ -3088,7 +3089,10 @@ export async function cancelCurrentSessionRun(
   store.invalidateConnectorConfigurationRequestsForStop(sessionId);
   const active = await findCurrentCancelableRun(store, sessionId);
   if (!active) {
-    sendJson(response, legacyResponse ? 202 : 200, { cancelled: true, sessionId } satisfies CancelRunResult);
+    // The modern Stop client settles from the stored terminal record when
+    // there is no active run: no cancellation SSE will arrive in this case.
+    // Legacy callers retain their historical accepted/idempotent response.
+    sendJson(response, legacyResponse ? 202 : 200, { cancelled: legacyResponse ? true : false, sessionId } satisfies CancelRunResult);
     return;
   }
   cancelledRuns.add(active.id);
@@ -3384,7 +3388,18 @@ export async function publishRunEvent(
     });
     record = { ...persisted, event };
   } else {
-    record = await store.appendSessionRunEvent(sessionId, runId, event);
+    try {
+      record = await store.appendSessionRunEvent(sessionId, runId, event);
+    } catch (error) {
+      // The in-memory reservation suppresses concurrent duplicate publishers,
+      // but a failed append did not commit a resolution. Leave its owner known
+      // so a retry of the already-decided permission can repair durable replay.
+      if (event.type === "permission.resolved") {
+        const owner = permissionEventOwners.get(permissionEventKey(sessionId, event.request.id));
+        if (owner?.runId === runId) owner.resolved = false;
+      }
+      throw error;
+    }
   }
   const subscribers = runEventSubscribers.get(runSubscriberKey(sessionId, runId));
   if (subscribers) {

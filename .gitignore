@@ -103,3 +103,10 @@ data-*/
 
 # one-click packaging stamps/logs (scripts/package-sd-windows.sh)
 /.package-stamps/
+
+.worktrees/
+
+# Local ST execution outputs and evidence; inventory inputs remain tracked.
+reports/st-implementation/*
+!reports/st-implementation/st-branch-map.json
+!reports/st-implementation/st-inventory.json

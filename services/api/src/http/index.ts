@@ -296,7 +296,7 @@ import { createMemoryWatch } from "../memory-watch.js";
 import { heapBudget } from "../heap-budget.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { createPromptManifest } from "../prompt-manifest.js";
-import { createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
+import { ArtifactDownloadCommitInProgressError, createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
 import { createWebWorkspaceTools } from "@sciencediscovery/data-source";
 import {
   BUNDLED_SKILL_IDS,
@@ -1069,7 +1069,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         });
         if (task.origin === "artifact_registered" && !result.reviews.length) return { skipped: true };
         await store.updateReviewerCheckpointMessage(task.sessionId, task.checkpointMessageId, {
-          content: reviewerCheckpointPromptContent(result.reviews), status: "completed",
+          content: reviewerCheckpointPromptContent(result.reviews), status: "running",
         });
         return result.reviews;
       } catch (error) {
@@ -2036,10 +2036,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const artifactJobActionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/mcp\/artifact-jobs\/([^/]+)\/(cancel|retry)$/);
       if (artifactJobActionMatch && request.method === "POST") {
-        const job = artifactJobActionMatch[3] === "cancel"
-          ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
-          : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
-        sendJson(response, 200, job);
+        try {
+          const job = artifactJobActionMatch[3] === "cancel"
+            ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
+            : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
+          sendJson(response, 200, job);
+        } catch (error) {
+          if (!(error instanceof ArtifactDownloadCommitInProgressError)) throw error;
+          sendError(response, 409, error.message, "ARTIFACT_DOWNLOAD_COMMITTING");
+        }
         return;
       }
       const artifactExtractionJobsMatch = url.pathname.match(
@@ -2373,7 +2378,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           const password = store.getMemoryGraphNeo4jPassword();
           if (password) {
             mgLog.info("GET /api/memory/settings: auto-repushing stored password (health=%s)", health);
-            await memoryGraphClient.pushNeo4jPassword(password).catch((error: unknown) => {
+            await memoryGraphClient.pushNeo4jPassword(password, { httpUri: details.neo4jHttp, user: details.neo4jUser }).catch((error: unknown) => {
               mgLog.warn("GET /api/memory/settings: auto-repush failed (non-fatal): %s",
                 error instanceof Error ? error.message : String(error));
             });
@@ -3607,11 +3612,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
         }
         const body = await readJson<DeleteResourceRequest>(request);
-        const health = await runnerClient.health().catch(() => undefined);
-        if (health?.scientificEnvs?.available) {
-          for (const sessionId of impact.sessionIds) {
-            await runnerClient.teardownKernels(sessionId, "Project was deleted; persistent memory was lost");
-          }
+        for (const sessionId of impact.sessionIds) {
+          await teardownSessionKernels(sessionId, "Project was deleted; persistent memory was lost");
         }
         await store.deleteProject(projectMatch[1]!, body.confirmationId ?? "");
         exportPreviews.cancel(projectMatch[1]!);
@@ -5426,6 +5428,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // later edit could reword. Only the validation is tagged: a catalog write
       // failure in the same save keeps its 500 and the log line below.
       else if (code === "INVALID_SANDBOX_NETWORK_SETTINGS") sendError(response, 400, message);
+      else if (code === "INVALID_IDEA_TREE_SETTINGS") sendError(response, 400, message);
       // A refused upload name is the caller's own input, whatever the wording of
       // the guard that refused it: `sanitizeUploadFilename` tags every branch with
       // this code, so the status follows the code rather than the prose of a
@@ -5469,6 +5472,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolveClose) => { resolveClosed = resolveClose; });
   const cleanup = () => cleanupPromise ??= (async () => {
+    reviewerAuditCoordinator.close();
     // Startup may still be opening stores when a short-lived test server is
     // closed. Wait for that work to settle before closing the store; otherwise
     // its async writers can access a data directory after the caller removes it.

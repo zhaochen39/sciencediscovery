@@ -744,9 +744,9 @@ function RunFoldSummary({ run }: { run: RunStreamState }) {
  * The live line keeps counting and names the step it is on, because an
  * unchanging sentence is what makes a long run look stuck (#1315).
  *
- * `finalContent` is the run's own completion payload. It is shown only when no
- * streamed body survives: a replayed run whose early deltas were dropped still
- * has the completion's answer, and showing both would print it twice.
+ * `finalContent` is the run's persisted completion payload. It replaces the
+ * visible streamed prose at completion, including when only some deltas
+ * survived; the response's place in the fold stays the same.
  *
  * The in-flight set of decisions lives here rather than in the run state: it is
  * about this window's clicks, not about what the run did, and it must not
@@ -813,8 +813,7 @@ export const AssistantTurns = memo(function AssistantTurns({
   const citations = references ?? run.references;
   const answer = shownAnswer(run);
   const finalBody = run.finalContent?.trim() ? run.finalContent : undefined;
-  // The completion payload only stands in when nothing was streamed: it is the
-  // same answer, and where both survive, the streamed one is the longer.
+  // With no streamed response there is no slot to detach from the fold.
   const showFinal = finalBody !== undefined && answer === undefined;
   const live = !run.terminal;
   // While the run is going, only the turn being written counts as its answer.
@@ -823,7 +822,10 @@ export const AssistantTurns = memo(function AssistantTurns({
   // the result for as long as the tool runs, and then pulling it back into the
   // fold, is a transcript that changes its mind in front of the reader.
   const newest = run.turns.at(-1)?.turn;
-  const shown = live && answer !== undefined && answer.turn !== newest ? undefined : answer;
+  const shown = live && answer !== undefined && answer.turn !== newest ? undefined
+    : !live && answer !== undefined && finalBody !== undefined
+      ? { ...answer, content: finalBody, truncated: false }
+      : answer;
   const decide = (request: PermissionRequest, decision: PermissionDecision) => {
     // An `allow_matching` answer decides every pending sibling, and it does so
     // server-side — recording the group key locks those cards in the same tick
