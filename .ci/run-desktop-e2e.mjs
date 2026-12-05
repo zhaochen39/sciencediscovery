@@ -9,8 +9,8 @@ const [mode] = process.argv.slice(2);
 const startedAt = new Date().toISOString();
 
 async function run() {
-  if (!["mocked", "ui-st", "real"].includes(mode)) {
-    console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|real");
+  if (!["mocked", "ui-st", "stack", "real"].includes(mode)) {
+    console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|stack|real");
     return 2;
   }
   const root = resolve(process.env.CI_RESULTS_DIR || ".ci-results");
@@ -31,6 +31,11 @@ async function run() {
     console.error(`BLOCKED: desktop ${mode}: ${reason}`);
     return finish({ result: "BLOCKED", reason, planned: 0, collected: 0, executed: 0, passed: 0, failed: 0, skipped: 0, blocked: 0, capability_not_present: 0, not_run: 0 }, 2);
   };
+  if (mode === "stack") {
+    const required = ["E2E_API_TOKEN", "E2E_BASE_URL"];
+    const missing = required.filter(name => !process.env[name]?.trim());
+    if (missing.length) return block(`requires ${missing.join(", ")}`);
+  }
   if (mode === "real") {
     const required = ["E2E_API_TOKEN", "E2E_BASE_URL", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN"];
     const missing = required.filter(name => !process.env[name]?.trim());
@@ -39,7 +44,8 @@ async function run() {
   }
   const cli = resolve(".e2e/node_modules/playwright/cli.js");
   if (!existsSync(cli)) return block("Playwright is not installed in .e2e");
-  const config = resolve(`apps/desktop/e2e${mode === "real" ? "-real" : ""}/playwright.config.ts`);
+  const suffix = mode === "real" ? "-real" : mode === "stack" ? "-stack" : "";
+  const config = resolve(`apps/desktop/e2e${suffix}/playwright.config.ts`);
   const args = [cli, "test", "--config", config, "--output", resolve(resultDir, "test-results")];
   if (mode === "ui-st") args.push("--grep", "@ui-st");
   const playwright = (output, extra = []) => spawnSync(process.execPath, [...args, ...extra], {
