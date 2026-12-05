@@ -21,7 +21,7 @@ import { test } from "./helpers/e2e.ts";
 import { cleanupJourney, createProjectAndSession, openProjectSession, scriptedModel } from "./helpers/journeys.ts";
 
 test.describe(
-  "journey-sample-session-and-feedback.spec",
+  "journey-sample-session-and-feedback-test.spec",
   { tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@isolation:session"] },
   () => {
     /**

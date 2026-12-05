@@ -7,13 +7,13 @@ Browser journeys that drive the **Desktop UI** (`apps/desktop`) against a **real
 | File | Coverage |
 | --- | --- |
 | `custom-mcp.spec.ts` | Custom STDIO MCP import, tool discovery, enablement, chat invocation, and deletion |
-| `global-search.spec.ts` | Global search (`Ctrl+K`), real API/CAS indexing, and archived-session exclusion |
-| `structure-viewer.spec.ts` | Real `.pdb` workspace upload and Mol* 3D structure viewer rendering vs plain text |
-| `scientific-memory.spec.ts` | Scientific Memory settings write-through across reload and traceable stub-model turn |
-| `evolve-and-idea-tree.spec.ts` | Desktop Idea Tree & Evolve live API connectivity and slash palette entry |
-| `skill-marketplace-and-package.spec.ts` | Desktop Settings → Skills live catalog and Research Package export/import round-trip |
-| `usage-archive-and-reviewer.spec.ts` | Model Usage accounting, Session archive/unarchive lifecycle, and Reviewer auto-audit setting persistence |
-| `recovery-and-isolation.spec.ts` | Desktop full-stack Run reload recovery (GJ-02) and two-Session workspace/transcript isolation (GJ-06) |
+| `global-search-test.spec.ts` | Global search (`Ctrl+K`), real API/CAS indexing, and archived-session exclusion |
+| `structure-viewer-test.spec.ts` | Real `.pdb` workspace upload and Mol* 3D structure viewer rendering vs plain text |
+| `scientific-memory-test.spec.ts` | Scientific Memory settings write-through across reload and traceable stub-model turn |
+| `evolve-and-idea-tree-test.spec.ts` | Desktop Idea Tree & Evolve live API connectivity and slash palette entry |
+| `skill-marketplace-and-package-test.spec.ts` | Desktop Settings → Skills live catalog and Research Package export/import round-trip |
+| `usage-archive-and-reviewer-test.spec.ts` | Model Usage accounting, Session archive/unarchive lifecycle, and Reviewer auto-audit setting persistence |
+| `recovery-and-isolation-test.spec.ts` | Desktop full-stack Run reload recovery (GJ-02) and two-Session workspace/transcript isolation (GJ-06) |
 
 ## CI entry
 

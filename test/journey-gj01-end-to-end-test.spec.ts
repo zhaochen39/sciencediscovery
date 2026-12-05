@@ -28,7 +28,7 @@ import {
 } from "./helpers/journeys.ts";
 
 test.describe(
-  "journey-gj01-end-to-end.spec",
+  "journey-gj01-end-to-end-test.spec",
   { tag: ["@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@isolation:session"] },
   () => {
     /**
