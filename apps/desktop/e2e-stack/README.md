@@ -12,6 +12,8 @@ Browser journeys that drive the **Desktop UI** (`apps/desktop`) against a **real
 | `scientific-memory.spec.ts` | Scientific Memory settings write-through across reload and traceable stub-model turn |
 | `evolve-and-idea-tree.spec.ts` | Desktop Idea Tree & Evolve live API connectivity and slash palette entry |
 | `skill-marketplace-and-package.spec.ts` | Desktop Settings → Skills live catalog and Research Package export/import round-trip |
+| `usage-archive-and-reviewer.spec.ts` | Model Usage accounting, Session archive/unarchive lifecycle, and Reviewer auto-audit setting persistence |
+| `recovery-and-isolation.spec.ts` | Desktop full-stack Run reload recovery (GJ-02) and two-Session workspace/transcript isolation (GJ-06) |
 
 ## CI entry
 

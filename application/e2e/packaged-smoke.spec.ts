@@ -68,6 +68,7 @@ for (const target of platformTargets) {
       }
 
       let client: PackagedClientHandle | undefined;
+      const stub = await startStubModel({ main: [{ text: "WIZARD_PROBE_OK" }] });
       try {
         client = await launchPackagedClient({ skipWizard: false, portEpoch: 5 });
         const reportedUserData = await client.app.evaluate(async ({ app }) => app.getPath("userData"));
@@ -75,9 +76,22 @@ for (const target of platformTargets) {
         await client.window.waitForLoadState("domcontentloaded");
         const title = await client.window.title();
         expect(title.length).toBeGreaterThan(0);
+
+        // If the wizard exposes model API inputs, verify a local loopback stub model
+        // can be filled into the form without requiring external credentials.
+        const baseUrlInput = client.window.locator("input[name='baseUrl'], input[placeholder*='http']").first();
+        if (await baseUrlInput.isVisible({ timeout: 5_000 }).catch(() => false)) {
+          await baseUrlInput.fill(stub.baseUrl);
+          const tokenInput = client.window.locator("input[type='password'], input[name='apiToken']").first();
+          if (await tokenInput.isVisible().catch(() => false)) {
+            await tokenInput.fill(stub.apiToken);
+          }
+          expect(await baseUrlInput.inputValue()).toBe(stub.baseUrl);
+        }
       } finally {
         await client?.close();
         client?.cleanup();
+        await stub.stop().catch(() => undefined);
       }
     });
 

@@ -3,9 +3,9 @@
   "journeys": [
     {
       "id": "GJ-01",
-      "productBrowserSpecs": ["test/journey-first-run.spec.ts", "test/journey-model-connect-wizard.spec.ts", "test/journey-approval-defaults.spec.ts", "test/journey-custom-mcp.spec.ts", "test/journey-artifact-archive.spec.ts"],
+      "productBrowserSpecs": ["test/journey-gj01-end-to-end.spec.ts", "test/journey-first-run.spec.ts", "test/journey-model-connect-wizard.spec.ts", "test/journey-approval-defaults.spec.ts", "test/journey-custom-mcp.spec.ts", "test/journey-artifact-archive.spec.ts"],
       "title": "First-run setup through approval, tool configuration, run and artifact",
-      "evidence": ["test/journey-first-run.spec.ts", "test/journey-model-connect-wizard.spec.ts", "test/journey-approval-defaults.spec.ts", "test/journey-custom-mcp.spec.ts", "test/journey-artifact-archive.spec.ts"],
+      "evidence": ["test/journey-gj01-end-to-end.spec.ts", "test/journey-first-run.spec.ts", "test/journey-model-connect-wizard.spec.ts", "test/journey-approval-defaults.spec.ts", "test/journey-custom-mcp.spec.ts", "test/journey-artifact-archive.spec.ts"],
       "faults": ["approval-reject", "provider-error"],
       "assertions": ["configuration persists", "approval is explicit", "tool call is audited", "artifact is readable"]
     },

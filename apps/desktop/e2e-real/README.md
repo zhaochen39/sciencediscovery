@@ -26,6 +26,8 @@ collected.
 | `permission.real.spec.ts` | L3 | real `run_shell` approval, then the same Run finishes |
 | `workspace.real.spec.ts` | L3 | real upload, file list and preview |
 | `runner.real.spec.ts` | L3 | real Runner catalog: built-in Runner navigation and a connected Runner's resources |
+| `artifact-version.real.spec.ts` | L4 | real model artifact v1 generation, v2 revision, and Desktop workspace version visibility |
+| `reviewer.real.spec.ts` | L4 | real model report delivery triggering Reviewer Specialist automatic audit |
 
 Every test carries `@real @category:e2e @os:linux @arch:amd64 @model:real
 @tier:l3`, which is the tag set the shared catalog uses for the first real tier.
