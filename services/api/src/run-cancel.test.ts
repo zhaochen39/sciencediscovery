@@ -1,0 +1,1225 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { TestContext } from "node:test";
+
+
+import type { CancelRunResult, ModelProfile, Project, RunnerHealth, Session, SessionDetail, SessionRun, SessionRunEvent, SessionUsageSummary } from "@sciencediscovery/schema";
+
+import { DEFAULT_WAIT_TIMEOUT_MS, waitUntil } from "../../../test/helpers/wait-until.js";
+import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
+import { closeApiServer, createApiServer, type ServerConfig } from "./server.js";
+
+const authorization = { authorization: "Bearer test-token" };
+const jsonHeaders = { ...authorization, "content-type": "application/json" };
+const onJiuwenSwarm = process.env.SCIENCE_AGENT_EXECUTOR?.trim() === "jiuwenswarm";
+
+const RUNNER_HEALTH: RunnerHealth = {
+  cgroupDelegated: false,
+  cgroupMode: "none",
+  cgroupRoot: "",
+  executionAuth: "bearer+hmac-sha256",
+  executionUser: "test",
+  executionTimeoutMs: 60_000,
+  maxFileBytes: 0,
+  maxOutputBytes: 1_000_000,
+  maxWorkspaceBytes: 1024,
+  networkPolicy: "none",
+  noNewPrivileges: true,
+  npuBroker: { enabled: false, queueConcurrency: 1, workloads: [] },
+  platform: "linux",
+  runnerVersion: "test",
+  sandbox: "bubblewrap",
+  sandboxNetwork: { available: true, modes: ["none", "domain-allowlist", "open"] },
+  scientificEnvs: { available: false, enabled: false, languages: [], provisioner: "test", startersReady: false },
+  seccompBaseline: "multiarch-v1-profile-aware",
+  status: "ok",
+  workerConcurrency: null,
+};
+
+function testConfig(dataDir: string, runnerUrl: string): ServerConfig {
+  return {
+    authToken: "test-token",
+    dataDir,
+    gatewayIdleTimeoutMs: 240_000,
+    gatewayTurnTimeoutMs: 0,
+    host: "127.0.0.1",
+    kernelIdleTimeoutMs: 0,
+    // No packaging snapshot in tests: the catalog stays empty unless a test installs one.
+    modelCatalogPath: resolve(dataDir, "model-catalog/absent.json"),
+    paperPythonPath: resolve(process.cwd(), "../paper/.venv/bin/python"),
+    paperWorkerPath: resolve(process.cwd(), "../paper/paper_worker.py"),
+    permissionWaitTimeoutMs: 0,
+    port: 0,
+    runnerExecTimeoutMs: 0,
+    runnerMaxOutputBytes: 1_000_000,
+    runnerMaxWorkspaceBytes: 10_737_418_240,
+    runnerToken: "runner-test-token",
+    runnerUrl,
+    sshConfigPath: resolve(dataDir, "ssh-config"),
+    staticDir: resolve(dataDir, "missing-web-dist"),
+    workspaceUpload: {
+      maxFileBytes: 1_000_000,
+      maxRequestBytes: 10_000_000,
+      maxWorkspaceBytes: 10_737_418_240,
+    },
+    memoryGraph: { url: "http://127.0.0.1:17674", internalToken: "test" },
+    evolve: { url: "http://127.0.0.1:4313", internalToken: "test" },
+  };
+}
+
+// Swarm's skill-index and title calls have no tools; they are not Session turns.
+async function isSessionTurn(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(Buffer.from(chunk));
+  const body = JSON.parse(Buffer.concat(chunks).toString()) as { tools?: unknown[]; stream?: boolean };
+  if (body.tools?.length) return true;
+  if (body.stream) {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    writeSseEvent(response, { choices: [{ delta: { content: "{}" } }] });
+    writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+    response.end("data: [DONE]\n\n");
+  } else {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{}" }, finish_reason: "stop" }] }));
+  }
+  return false;
+}
+
+/**
+ * Reproduces a stuck run: the model endpoint accepts `POST /chat/completions`
+ * and never answers, so the agent turn hangs and the SSE stream produces no
+ * terminal event until something aborts it.
+ */
+function startHangingGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const openRuns: ServerResponse[] = [];
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      if (!await isSessionTurn(request, response)) return;
+      runCount += 1;
+      openRuns.push(response);
+      return; // never respond
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    for (const open of openRuns) open.destroy();
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+async function assertBackgroundRequestsIgnored(context: TestContext, startGateway: typeof startHangingGateway): Promise<void> {
+  const gateway = await startGateway(context);
+  const background = await fetch(`${gateway.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ messages: [{ role: "user", content: "Build the skill index" }] }),
+    signal: AbortSignal.timeout(1_000),
+  }).catch(() => undefined);
+  assert.equal(gateway.runCount(), 0, "a background request is not a Session run turn");
+  assert.ok(background?.ok, "housekeeping receives a response instead of hanging");
+
+  const turn = fetch(`${gateway.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ tools: [{ type: "function", function: { name: "run_shell" } }] }),
+    signal: AbortSignal.timeout(1_000),
+  }).catch(() => undefined);
+  await turn;
+  assert.equal(gateway.runCount(), 1, "a tool-enabled Session turn is still counted");
+  const streamedBackground = await fetch(`${gateway.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ tools: [], stream: true, messages: [{ role: "user", content: "Rebuild a subtree" }] }),
+    signal: AbortSignal.timeout(1_000),
+  });
+  assert.match(await streamedBackground.text(), /data: \[DONE\]/);
+  assert.equal(gateway.runCount(), 1, "background work after a Session turn is also excluded");
+}
+
+test("hanging gateway ignores background model requests", async (context) => {
+  await assertBackgroundRequestsIgnored(context, startHangingGateway);
+});
+
+test("permission gateway ignores background model requests", async (context) => {
+  await assertBackgroundRequestsIgnored(context, startBlockingPermissionGateway);
+});
+
+function writeSseEvent(response: ServerResponse, event: unknown): void {
+  response.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+/** The scripted model calls run_shell, so the REAL in-process tool execution
+ *  hits the permission gate and the run blocks awaiting the user's decision. */
+function startBlockingPermissionGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      if (!await isSessionTurn(request, response)) return;
+      runCount += 1;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeSseEvent(response, {
+        choices: [{ delta: { tool_calls: [{ index: 0, id: `call-shell-${runCount}`, type: "function", function: { name: "run_shell", arguments: JSON.stringify({ command: "printf 1" }) } }] } }],
+      });
+      writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+/** The scripted model proposes a settings change, so the run parks on a real
+ *  configuration decision instead of a permission question. */
+function startBlockingConfigurationGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      if (!await isSessionTurn(request, response)) return;
+      runCount += 1;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeSseEvent(response, {
+        choices: [{ delta: { tool_calls: [{ index: 0, id: `call-config-${runCount}`, type: "function", function: { name: "configuration", arguments: JSON.stringify({
+          action: "propose",
+          capabilityId: "timeouts.configure",
+          values: { gatewayIdleTimeoutMs: 50 },
+          reason: "Use the shorter gateway timeout the user asked for.",
+        }) } }] } }],
+      });
+      writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+function startBlockingPermissionUsageGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      runCount += 1;
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        writeSseEvent(response, {
+          choices: [{ delta: { tool_calls: [{ index: 0, id: `call-shell-${runCount}`, type: "function", function: { name: "run_shell", arguments: JSON.stringify({ command: "printf 1" }) } }] } }],
+        });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+        response.write("data: [DONE]\n\n");
+        response.end();
+      });
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+function startRejectingGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      runCount += 1;
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "invalid api key" } }));
+      });
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+function startUsageGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      runCount += 1;
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        writeSseEvent(response, { choices: [{ delta: { content: "Done" } }] });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+        response.write("data: [DONE]\n\n");
+        response.end();
+      });
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+/** Two model turns: a tool call, then the final answer. */
+function startMultiTurnUsageGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      runCount += 1;
+      const turn = runCount;
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        if (turn === 1) {
+          writeSseEvent(response, {
+            choices: [{ delta: { tool_calls: [{ index: 0, id: "call-read", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "absent.txt" }) } }] } }],
+          });
+          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+          writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+        } else {
+          writeSseEvent(response, { choices: [{ delta: { content: "Done" } }] });
+          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } });
+          writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+        }
+        response.write("data: [DONE]\n\n");
+        response.end();
+      });
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+/** Delegates one task on the first turn, then answers. */
+function startDelegatedUsageGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      runCount += 1;
+      const turn = runCount;
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        if (turn === 1) {
+          writeSseEvent(response, {
+            choices: [{ delta: { tool_calls: [{ index: 0, id: "call-task", type: "function", function: { name: "task", arguments: JSON.stringify({ description: "Check the workspace", prompt: "Reply with the word done and nothing else." }) } }] } }],
+          });
+          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+          writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+        } else {
+          writeSseEvent(response, { choices: [{ delta: { content: "Done" } }] });
+          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } });
+          writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+        }
+        response.write("data: [DONE]\n\n");
+        response.end();
+      });
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+/** Only `/health` is reached in these tests; no Runner execution is started. */
+function startStubRunner(context: TestContext): Promise<string> {
+  const server = createHttpServer((request, response) => {
+    if (request.url === "/health") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(RUNNER_HEALTH));
+      return;
+    }
+    response.writeHead(404, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: "not found" }));
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
+  });
+}
+
+interface TestApi {
+  dataDir: string;
+  gatewayRunCount: () => number;
+  modelId: string;
+  origin: string;
+  projectId: string;
+}
+
+async function startApi(
+  context: TestContext,
+  name: string,
+  startGateway: (context: TestContext) => Promise<{ origin: string; runCount: () => number }> = startHangingGateway,
+): Promise<TestApi> {
+  const dataDir = resolve(process.cwd(), ".tmp", `${name}-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  let server: ReturnType<typeof createApiServer> | undefined;
+  context.after(async () => {
+    // Stop background exports before deleting the directory they write to.
+    if (server) await closeApiServer(server);
+    await rm(dataDir, { force: true, recursive: true });
+  });
+  const [runnerUrl, gateway] = await Promise.all([startStubRunner(context), startGateway(context)]);
+  server = createApiServer(testConfig(dataDir, runnerUrl), { mcpTransport: offlineMcpTransport });
+  await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const modelResponse = await fetch(`${origin}/api/models`, {
+    body: JSON.stringify({
+      apiToken: "test-model-token",
+      baseUrl: gateway.origin,
+      model: "test-model",
+      name: "Test model",
+      vision: false,
+    }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(modelResponse.status, 201);
+  const projectResponse = await fetch(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: `Project ${name}` }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(projectResponse.status, 201);
+  return {
+    dataDir,
+    gatewayRunCount: gateway.runCount,
+    modelId: (await modelResponse.json() as ModelProfile).id,
+    origin,
+    projectId: (await projectResponse.json() as Project).id,
+  };
+}
+
+function wakeStopped(api: TestApi, sessionId: string): boolean {
+  const db = new DatabaseSync(resolve(api.dataDir, "catalog.sqlite"), { readOnly: true });
+  try { return Boolean(db.prepare("SELECT stopped FROM agent_wake_gates WHERE session = ?").get(sessionId)?.stopped); }
+  finally { db.close(); }
+}
+
+async function createSession(api: TestApi, title: string, overrides: Partial<Pick<Session, "approvalMode">> = {}): Promise<string> {
+  const response = await fetch(`${api.origin}/api/projects/${api.projectId}/sessions`, {
+    body: JSON.stringify({ ...overrides, modelId: api.modelId, title }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(response.status, 201);
+  return (await response.json() as Session).id;
+}
+
+async function startRun(api: TestApi, sessionId: string, content: string): Promise<Response> {
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/messages`, {
+    body: JSON.stringify({ content }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  if (response.ok) {
+    const acceptedRunId = response.headers.get("x-sciencediscovery-run-id");
+    assert.ok(acceptedRunId, "An accepted POST exposes its durable run before any SSE frame is read");
+    assert.ok((await listRuns(api, sessionId)).some(run => run.id === acceptedRunId));
+  }
+  return response;
+}
+
+async function createRun(api: TestApi, sessionId: string, content: string): Promise<SessionRun> {
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(response.status, 201);
+  return await response.json() as SessionRun;
+}
+
+function cancelRun(api: TestApi, sessionId: string): Promise<Response> {
+  return fetch(`${api.origin}/api/sessions/${sessionId}/runs/current/cancel`, {
+    headers: authorization,
+    method: "POST",
+  });
+}
+
+function cancelReviewer(api: TestApi, sessionId: string): Promise<Response> {
+  return fetch(`${api.origin}/api/sessions/${sessionId}/reviewer-specialist/cancel`, {
+    headers: authorization,
+    method: "POST",
+  });
+}
+
+function cancelRunById(api: TestApi, sessionId: string, runId: string): Promise<Response> {
+  return fetch(`${api.origin}/api/sessions/${sessionId}/runs/${runId}/cancel`, {
+    headers: authorization,
+    method: "POST",
+  });
+}
+
+function sessionWorkspace(api: TestApi, sessionId: string): string {
+  return resolve(api.dataDir, "projects", api.projectId, "sessions", sessionId, "workspace");
+}
+
+interface PublishedArtifact {
+  artifact: { id: string; kind: string; logicalName: string; origin?: string; originMeta?: Record<string, string> };
+  version: { id: string; sourcePath: string; turnId?: string; version: number };
+}
+
+function publishWorkspaceFile(
+  api: TestApi,
+  sessionId: string,
+  body: { path?: unknown; runId?: unknown },
+): Promise<Response> {
+  return fetch(`${api.origin}/api/sessions/${sessionId}/workspace/artifacts`, {
+    body: JSON.stringify(body),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+}
+
+async function listRuns(api: TestApi, sessionId: string): Promise<SessionRun[]> {
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs`, { headers: authorization });
+  assert.equal(response.status, 200);
+  return await response.json() as SessionRun[];
+}
+
+async function listRunEvents(api: TestApi, sessionId: string, runId: string): Promise<SessionRunEvent[]> {
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs/${runId}/events?after=0`, { headers: authorization });
+  assert.equal(response.status, 200);
+  return await response.json() as SessionRunEvent[];
+}
+
+async function getSession(api: TestApi, sessionId: string): Promise<SessionDetail> {
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}`, { headers: authorization });
+  assert.equal(response.status, 200);
+  return await response.json() as SessionDetail;
+}
+
+async function getUsage(api: TestApi, sessionId: string): Promise<SessionUsageSummary> {
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/usage`, { headers: authorization });
+  assert.equal(response.status, 200);
+  return await response.json() as SessionUsageSummary;
+}
+
+/** Collect SSE event bodies until the stream ends. */
+async function readUntilTerminalEvents(response: Response): Promise<Array<Record<string, unknown>>> {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  const events: Array<Record<string, unknown>> = [];
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+    for (const frame of frames) {
+      const payload = frame.split("\n")
+        .filter((line) => line.startsWith("data: "))
+        .map((line) => line.slice(6))
+        .join("\n");
+      if (payload) events.push(JSON.parse(payload) as Record<string, unknown>);
+    }
+    if (done) return events;
+  }
+}
+
+/** The event type names of one run, as the transcript reducer would read them. */
+async function readUntilTerminal(response: Response): Promise<string[]> {
+  return (await readUntilTerminalEvents(response)).map((event) => String(event.type));
+}
+
+/**
+ * Give the hung gateway turn time to actually be in flight before stopping it.
+ *
+ * Under a real JiuwenSwarm + adapter (a test declaring `swarm:required`, which alone gets
+ * SCIENCE_AGENT_EXECUTOR=jiuwenswarm) a single turn's round trip was measured at 5.0-5.4s in isolation, and
+ * a 10s-bound wait was observed to miss by ~460ms when the whole workspace once shared that instance. The
+ * declaring tests now take it one at a time, but the host is still busy with every other test file, so the
+ * wait is the shared wall-clock deadline for either executor; it does not weaken what the assertion checks.
+ */
+async function waitForGatewayTurn(api: TestApi, expected: number): Promise<void> {
+  await waitUntil(() => api.gatewayRunCount(), (count) => count >= expected, {
+    description: `agent turn ${expected} reaching the gateway`,
+    describe: (count) => `${count} turn(s) at the gateway`,
+  });
+  assert.equal(api.gatewayRunCount(), expected, "the agent turn reached the gateway and hung there");
+}
+
+/**
+ * Wait until the run reports `status` and, with `requireReplay`, until its replay records it too.
+ *
+ * The wait is a wall-clock deadline, not a count of polls: each poll is two HTTP round trips whose
+ * cost grows with the host's load. A run that delegates to a `task` child under the real JiuwenSwarm
+ * adapter pays for the child's own model turn on top of the parent's, so the delegated case below
+ * passes a longer deadline.
+ */
+async function waitForRunStatus(
+  api: TestApi, sessionId: string, runId: string, status: SessionRun["status"], requireReplay = false,
+  timeoutMs = DEFAULT_WAIT_TIMEOUT_MS,
+): Promise<SessionRun> {
+  const observed = await waitUntil(async () => {
+    const run = (await listRuns(api, sessionId)).find((candidate) => candidate.id === runId);
+    if (run?.status !== status || !requireReplay) return { run, replayed: false };
+    // The scheduler persists the run status before appending the status event.
+    // Tests that tear down the store must wait for that final write as well.
+    const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs/${runId}/events`, { headers: authorization });
+    assert.equal(response.status, 200);
+    const events = await response.json() as SessionRunEvent[];
+    return { run, replayed: events.some(({ event }) => event.type === "run.status" && event.status === status) };
+  }, ({ run, replayed }) => run?.status === status && (replayed || !requireReplay), {
+    timeoutMs,
+    description: `run ${runId} becoming ${status}${requireReplay ? " in its replay" : ""}`,
+    describe: ({ run, replayed }) => `status ${run?.status ?? "(run not listed)"}${requireReplay ? `, ${replayed ? "" : "not "}in replay` : ""}`,
+  });
+  return observed.run!;
+}
+
+test("cancelling a queued run does not start it or append it to Session context", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "queued-cancel");
+  const sessionId = await createSession(api, "Queued cancellation");
+
+  const active = await createRun(api, sessionId, "Keep the gateway busy");
+  try {
+    await waitForGatewayTurn(api, 1);
+
+    const queued = await createRun(api, sessionId, "Do not write this queued prompt");
+    assert.equal(queued.status, "queued");
+
+    const cancel = await cancelRunById(api, sessionId, queued.id);
+    assert.equal(cancel.status, 200);
+    assert.equal(((await cancel.json()) as SessionRun).status, "cancelled");
+
+    await new Promise((wait) => setTimeout(wait, 150));
+    assert.equal(api.gatewayRunCount(), 1, "the cancelled queued run was never admitted to the gateway");
+    const detail = await getSession(api, sessionId);
+    assert.deepEqual(detail.messages.map((message) => message.content), ["Keep the gateway busy"]);
+
+    assert.equal((await cancelRunById(api, sessionId, active.id)).status, 202);
+    await waitForRunStatus(api, sessionId, active.id, "cancelled", true);
+  } finally {
+    for (const run of (await listRuns(api, sessionId)).sort((a, b) => Number(b.status === "queued") - Number(a.status === "queued"))) {
+      if (["queued", "running", "blocked"].includes(run.status)) {
+        await cancelRunById(api, sessionId, run.id);
+        await waitForRunStatus(api, sessionId, run.id, "cancelled", true);
+      }
+    }
+  }
+});
+
+test("a blocked run holds its Session queue until the user decides permission", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "blocked-queue", startBlockingPermissionGateway);
+  const sessionId = await createSession(api, "Blocked queue", { approvalMode: "ask_for_dangerous" });
+
+  const blocked = await createRun(api, sessionId, "Run code and wait for approval");
+  try {
+    await waitForGatewayTurn(api, 1);
+    const waiting = await waitForRunStatus(api, sessionId, blocked.id, "blocked");
+
+    // The permission wait is on the record, with the request the user has to
+    // decide, so GET /runs can explain the block without replaying events.
+    const permission = (await listRunEvents(api, sessionId, blocked.id))
+      .find((record) => record.event.type === "permission.required");
+    assert.ok(permission !== undefined && permission.event.type === "permission.required");
+    assert.deepEqual(waiting.blockedReason, { kind: "permission", requestId: permission.event.request.id });
+
+    const queued = await createRun(api, sessionId, "This must not overtake the blocked run");
+    assert.equal(queued.status, "queued");
+    await new Promise((wait) => setTimeout(wait, 250));
+    assert.equal(api.gatewayRunCount(), 1, "queued work did not overtake a blocked run in the same Session");
+    const runs = await listRuns(api, sessionId);
+    assert.equal(runs.find((run) => run.id === blocked.id)?.status, "blocked");
+    assert.equal(runs.find((run) => run.id === queued.id)?.status, "queued");
+    assert.deepEqual(runs.find((run) => run.id === blocked.id)?.blockedReason, waiting.blockedReason);
+
+    assert.equal((await cancelRunById(api, sessionId, queued.id)).status, 200);
+    assert.equal((await cancelRunById(api, sessionId, blocked.id)).status, 202);
+    const cancelled = await waitForRunStatus(api, sessionId, blocked.id, "cancelled");
+    assert.equal(cancelled.blockedReason, undefined, "a terminal run no longer claims to be waiting");
+  } finally {
+    for (const run of (await listRuns(api, sessionId)).sort((a, b) => Number(b.status === "queued") - Number(a.status === "queued"))) {
+      if (["queued", "running", "blocked"].includes(run.status)) {
+        await cancelRunById(api, sessionId, run.id);
+        await waitForRunStatus(api, sessionId, run.id, "cancelled");
+      }
+    }
+  }
+});
+
+test("a blocked configuration wait reports the request it waits for", async (context) => {
+  const api = await startApi(context, "blocked-configuration", startBlockingConfigurationGateway);
+  const sessionId = await createSession(api, "Blocked configuration");
+
+  const run = await createRun(api, sessionId, "Change the timeout and wait for approval");
+  try {
+    await waitForGatewayTurn(api, 1);
+    const waiting = await waitForRunStatus(api, sessionId, run.id, "blocked");
+    assert.equal(waiting.configurationWait, true);
+    assert.equal(waiting.blockedReason?.kind, "configuration");
+    assert.ok(waiting.configurationCheckpoint?.requestId);
+    assert.equal(waiting.blockedReason?.requestId, waiting.configurationCheckpoint.requestId,
+      "the recorded reason names the pending configuration request");
+
+    // The same record served by GET /runs distinguishes this wait from the
+    // permission wait in the test above.
+    const listed = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
+    assert.deepEqual(listed?.blockedReason, waiting.blockedReason);
+    assert.notEqual(listed?.blockedReason?.kind, "permission");
+
+    assert.equal((await cancelRunById(api, sessionId, run.id)).status, 200);
+    const cancelled = await waitForRunStatus(api, sessionId, run.id, "cancelled");
+    assert.equal(cancelled.blockedReason, undefined, "a terminal run no longer claims to be waiting");
+  } finally {
+    for (const current of await listRuns(api, sessionId)) {
+      if (["queued", "running", "blocked"].includes(current.status)) {
+        await cancelRunById(api, sessionId, current.id);
+        await waitForRunStatus(api, sessionId, current.id, "cancelled");
+      }
+    }
+  }
+});
+
+test("GET runs serves a blocked record written before blockedReason existed", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "legacy-blocked-record", startUsageGateway);
+  const sessionId = await createSession(api, "Legacy blocked record");
+  const run = await createRun(api, sessionId, "Finish once");
+  await waitForRunStatus(api, sessionId, run.id, "completed");
+
+  // Emulate a record from before the field existed: blocked, started, no
+  // blockedReason. Reading it back must not fail or invent a reason.
+  const path = resolve(api.dataDir, "session-runs", `${sessionId}.json`);
+  const records = JSON.parse(await readFile(path, "utf8")) as SessionRun[];
+  const legacy = records.find((candidate) => candidate.id === run.id);
+  assert.ok(legacy);
+  legacy.status = "blocked";
+  legacy.startedAt = new Date().toISOString();
+  delete legacy.finishedAt;
+  delete legacy.blockedReason;
+  await writeFile(path, JSON.stringify(records));
+
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs`, { headers: authorization });
+  assert.equal(response.status, 200);
+  const served = (await response.json() as SessionRun[]).find((candidate) => candidate.id === run.id);
+  assert.equal(served?.status, "blocked");
+  assert.equal(served?.blockedReason, undefined);
+});
+
+test("GET session usage reports gateway token usage for a completed run", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "usage-http", startUsageGateway);
+  const sessionId = await createSession(api, "Usage HTTP");
+
+  const run = await createRun(api, sessionId, "Measure usage");
+  await waitForRunStatus(api, sessionId, run.id, "completed");
+
+  const usage = await getUsage(api, sessionId);
+  assert.equal(usage.sessionId, sessionId);
+  assert.equal(usage.totals.invocationCount, 1);
+  // One row per invocation, holding that invocation's spend (#1109). This
+  // gateway answers with `finish_reason: "stop"` and no tool call, so the run is
+  // a single model turn: the row is that turn's 7/3/10, not the whole-loop
+  // summary counted on top of it.
+  assert.equal(usage.totals.inputTokens, 7);
+  assert.equal(usage.totals.outputTokens, 3);
+  assert.equal(usage.totals.totalTokens, 10);
+  assert.equal(usage.totals.unreportedInvocationCount, 0);
+  assert.equal(usage.invocations[0]?.turnsRecorded, 1);
+});
+
+test("a multi-turn run's usage row is the sum of its turns", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "usage-multi-turn", startMultiTurnUsageGateway);
+  const sessionId = await createSession(api, "Usage multi turn");
+
+  // The first turn calls a tool and the second answers, so the loop reports
+  // 7/3/10 and then 5/2/7, two reported turns, summed to 12/5/17 once.
+  const run = await createRun(api, sessionId, "Measure a multi-turn run");
+  await waitForRunStatus(api, sessionId, run.id, "completed");
+  assert.equal(api.gatewayRunCount(), 2, "the run took two model turns");
+
+  const usage = await getUsage(api, sessionId);
+  assert.equal(usage.totals.invocationCount, 1);
+  assert.equal(usage.totals.inputTokens, 12);
+  assert.equal(usage.totals.outputTokens, 5);
+  assert.equal(usage.totals.totalTokens, 17);
+  assert.equal(usage.totals.reportedInvocationCount, 1);
+  assert.equal(usage.invocations[0]?.turnsRecorded, 2);
+});
+
+// A delegated run is the only one here that pays for a whole extra agent turn, and under the real
+// JiuwenSwarm adapter the shared status poll's old 5 s budget was not enough: in the merge queue (run
+// 43170129650, group-551, backend jiuwenswarm) the parent was still `running` when those 5 s expired,
+// the file's suite failed on that assertion, and the worker never exited, so the group was killed at
+// its 600 s WORKER_TIMEOUT. The case does pass tagged when it has the time: PR #1119's UT job (run
+// 43162635488, group-549, backend jiuwenswarm) ran this file 11/11 in 48.7 s. So the fix is a budget
+// sized for a delegated turn, not a weaker gate: the case keeps `swarm:required` and takes the 90 s
+// deadline below. JiuwenSwarm 0.2.6's documented nested-`task` stall (gap 10,
+// `docs/en/reference/jiuwenswarm-migration-status.md`; `services/api/src/server.test.ts:192`) can still
+// exceed that, so the wait can still fail; the `finally` cancel below then stops the run instead of
+// leaving it `running` (with the default deadline, which a cancellation meets in moments).
+test("a delegated child writes exactly one delegation-track usage row", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "usage-delegated", startDelegatedUsageGateway);
+  const sessionId = await createSession(api, "Usage delegated");
+
+  // Swarm-sized only for this case: the delegated child's extra turn needs more than the default.
+  const statusTimeoutMs = onJiuwenSwarm ? 90_000 : DEFAULT_WAIT_TIMEOUT_MS;
+
+  const run = await createRun(api, sessionId, "Delegate one task");
+  try {
+    await waitForRunStatus(api, sessionId, run.id, "completed", true, statusTimeoutMs);
+
+    // Delegated spend belongs to the same run but a different invocation, so the
+    // child's 5/2/7 is one `delegation-track` row of its own (#1109). The parent
+    // row keeps the parent's two turns (7/3/10 + 5/2/7).
+    const usage = await getUsage(api, sessionId);
+    const delegated = usage.invocations.filter((invocation) => invocation.invocationKind === "delegation-track");
+    assert.equal(delegated.length, 1);
+    assert.equal(delegated[0]?.runId, run.id);
+    assert.equal(delegated[0]?.totalTokens, 7);
+    assert.equal(delegated[0]?.turnsRecorded, 1);
+    const parent = usage.invocations.find((invocation) => invocation.invocationKind === "task");
+    assert.equal(parent?.totalTokens, 17);
+    assert.equal(parent?.turnsRecorded, 2);
+    assert.equal(usage.totals.invocationCount, 2);
+  } finally {
+    const current = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
+    if (current && ["queued", "running", "blocked"].includes(current.status)) {
+      await cancelRunById(api, sessionId, run.id);
+      await waitForRunStatus(api, sessionId, run.id, "cancelled", true);
+    }
+  }
+});
+
+test("cancelling a blocked run preserves reported model usage", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "blocked-cancel-usage", startBlockingPermissionUsageGateway);
+  const sessionId = await createSession(api, "Blocked cancel usage", { approvalMode: "ask_for_dangerous" });
+
+  const blocked = await createRun(api, sessionId, "Run code and keep usage");
+  try {
+    await waitForGatewayTurn(api, 1);
+    await waitForRunStatus(api, sessionId, blocked.id, "blocked");
+
+    assert.equal((await cancelRunById(api, sessionId, blocked.id)).status, 202);
+    await waitForRunStatus(api, sessionId, blocked.id, "cancelled", true);
+
+    const usage = await getUsage(api, sessionId);
+    assert.equal(usage.totals.invocationCount, 1);
+    assert.equal(usage.totals.reportedInvocationCount, 1);
+    assert.equal(usage.totals.inputTokens, 7);
+    assert.equal(usage.totals.outputTokens, 3);
+    assert.equal(usage.totals.totalTokens, 10);
+    assert.equal(usage.latestInvocation?.outcome, "cancelled");
+    assert.equal(usage.latestInvocation?.usageStatus, "reported");
+  } finally {
+    const current = (await listRuns(api, sessionId)).find((run) => run.id === blocked.id);
+    if (current && (current.status === "queued" || current.status === "running" || current.status === "blocked")) {
+      await cancelRunById(api, sessionId, blocked.id);
+      await waitForRunStatus(api, sessionId, blocked.id, "cancelled", true);
+    }
+  }
+});
+
+test("stopping a stuck run ends the stream as cancelled and frees the Session", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "run-cancel");
+  const sessionId = await createSession(api, "Stuck session");
+
+  const cancelBeforeRun = await cancelRun(api, sessionId);
+  assert.equal(cancelBeforeRun.status, 200, "Stop closes automatic wakeups even without a foreground run");
+  assert.deepEqual(await cancelBeforeRun.json(), { cancelled: true, sessionId });
+  assert.equal(wakeStopped(api, sessionId), true);
+
+  const run = await startRun(api, sessionId, "Analyze the dataset");
+  assert.equal(run.status, 200);
+  const streamed = readUntilTerminal(run);
+  await waitForGatewayTurn(api, 1);
+  assert.equal(wakeStopped(api, sessionId), false, "an explicit new user request resumes automatic wakeups");
+
+  const queued = await startRun(api, sessionId, "Second run while the first is stuck");
+  assert.equal(queued.status, 200, "a second prompt queues behind the active run");
+  const queuedStream = readUntilTerminal(queued);
+
+  const cancel = await cancelRun(api, sessionId);
+  assert.equal(cancel.status, 200);
+  const cancelResult = await cancel.json() as CancelRunResult;
+  assert.equal(cancelResult.cancelled, true);
+  assert.equal(cancelResult.sessionId, sessionId);
+  assert.equal(wakeStopped(api, sessionId), true);
+
+  const types = await streamed;
+  assert.equal(types.at(0), "run.queued");
+  assert.ok(types.includes("run.started"), `expected a started event, saw ${types.join(",")}`);
+  assert.ok(types.includes("run.cancelled"), `expected a cancel terminal event, saw ${types.join(",")}`);
+  assert.ok(!types.includes("run.failed"), "a user stop is not reported as a run failure");
+
+  await waitForGatewayTurn(api, 1);
+  const queuedCancel = await cancelRun(api, sessionId);
+  assert.equal(queuedCancel.status, 200, "the queued follow-up becomes the current run and can be stopped");
+  assert.ok((await queuedStream).includes("run.cancelled"));
+  assert.equal((await cancelRun(api, sessionId)).status, 200, "a repeated Stop after the queue drains is a safe no-op");
+});
+
+test("a cancelled run reports the workspace files it left behind", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "cancel-files");
+  const sessionId = await createSession(api, "Cancel with files");
+  const run = await startRun(api, sessionId, "Write the figure, then wait for me");
+  assert.equal(run.status, 200);
+  const streamed = readUntilTerminalEvents(run);
+  await waitForGatewayTurn(api, 1);
+
+  const workspace = sessionWorkspace(api, sessionId);
+  await mkdir(workspace, { recursive: true });
+  await writeFile(resolve(workspace, "stats.csv"), "value\n1\n");
+  await writeFile(resolve(workspace, "box.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+  assert.equal((await cancelRun(api, sessionId)).status, 200);
+  const cancelled = (await streamed).find((event) => event.type === "run.cancelled");
+  assert.ok(cancelled, "the live stream carries the terminal cancel");
+  const files = cancelled.files as Array<{ path: string; size: number }> | undefined;
+  assert.ok(Array.isArray(files), "the cancel event carries the workspace listing");
+  assert.deepEqual(files.map((file) => file.path).sort(), ["box.png", "stats.csv"]);
+  assert.equal(files.find((file) => file.path === "stats.csv")?.size, 8);
+
+  // Nothing is declared at cancel time: 产物 stays empty until the reader says so.
+  const outputs = await fetch(`${api.origin}/api/sessions/${sessionId}/artifact-outputs`, { headers: authorization });
+  assert.equal(outputs.status, 200);
+  assert.deepEqual(await outputs.json(), []);
+
+  // The replay shows the same list, which is what a reload reads.
+  const replay = await listRunEvents(api, sessionId, String(cancelled.runId));
+  const replayed = replay.find((record) => record.event.type === "run.cancelled");
+  assert.ok(replayed && replayed.event.type === "run.cancelled");
+  assert.deepEqual(replayed.event.files?.map((file) => file.path).sort(), ["box.png", "stats.csv"]);
+});
+
+test("a run cancelled before it writes anything reports an empty file list", { tags: ["swarm:required"] }, async (context) => {
+  // The queued cancel exit: the run never reached the model, so there is
+  // nothing to offer and the transcript must stay quiet (no empty notice).
+  const api = await startApi(context, "cancel-no-files");
+  const sessionId = await createSession(api, "Cancel empty");
+  const active = await startRun(api, sessionId, "Hold the queue");
+  const activeId = active.headers.get("x-sciencediscovery-run-id");
+  assert.ok(activeId);
+  const activeStream = readUntilTerminal(active);
+  await waitForGatewayTurn(api, 1);
+  const queued = await createRun(api, sessionId, "Never executed");
+  assert.equal(queued.status, "queued");
+
+  assert.equal((await cancelRunById(api, sessionId, queued.id)).status, 200);
+  const cancelled = (await listRunEvents(api, sessionId, queued.id))
+    .find((record) => record.event.type === "run.cancelled");
+  assert.ok(cancelled && cancelled.event.type === "run.cancelled");
+  assert.deepEqual(cancelled.event.files, []);
+
+  // Drain the run holding the queue so the fixture's teardown has nothing live.
+  assert.equal((await cancelRunById(api, sessionId, activeId)).status, 202);
+  assert.ok((await activeStream).includes("run.cancelled"));
+});
+
+test("a failed run reports the workspace files it left behind", async (context) => {
+  // The issue's driver-cap case ends as a failure in this build, not as a
+  // cancellation, so the same notice has to reach the reader from `run.failed`.
+  const api = await startApi(context, "failed-files", startRejectingGateway);
+  const sessionId = await createSession(api, "Failed with files");
+  const workspace = sessionWorkspace(api, sessionId);
+  await mkdir(workspace, { recursive: true });
+  await writeFile(resolve(workspace, "notes.md"), "# notes\n");
+
+  const run = await startRun(api, sessionId, "Start the analysis");
+  assert.equal(run.status, 200);
+  const failed = (await readUntilTerminalEvents(run)).find((event) => event.type === "run.failed");
+  assert.ok(failed, "the refused credential ends the run as a failure");
+  const files = failed.files as Array<{ path: string; size: number }> | undefined;
+  assert.deepEqual(files?.map((file) => file.path), ["notes.md"]);
+  assert.equal(files?.[0]?.size, 8);
+});
+
+test("the terminal listing stops at the same 500-file bound as a completed run", { tags: ["swarm:required"] }, async (context) => {
+  // The event is written once per run, but it is written inside the Stop
+  // request: a 5,000-file workspace must not turn one Stop into a 5,000-row
+  // event that the desktop then draws. `run.completed` has always been capped;
+  // the cancel notice shares that bound so the two terminal events agree.
+  const api = await startApi(context, "cancel-bounded-files");
+  const sessionId = await createSession(api, "Cancel in a large workspace");
+  const run = await startRun(api, sessionId, "Write many files, then wait for me");
+  assert.equal(run.status, 200);
+  const streamed = readUntilTerminalEvents(run);
+  await waitForGatewayTurn(api, 1);
+  const workspace = sessionWorkspace(api, sessionId);
+  await mkdir(workspace, { recursive: true });
+  await Promise.all(Array.from({ length: 501 }, (_, index) =>
+    writeFile(resolve(workspace, `row-${String(index).padStart(3, "0")}.csv`), `${index}\n`)));
+
+  assert.equal((await cancelRun(api, sessionId)).status, 200);
+  const cancelled = (await streamed).find((event) => event.type === "run.cancelled");
+  assert.ok(cancelled, "the live stream carries the terminal cancel");
+  const files = cancelled.files as Array<{ path: string }> | undefined;
+  assert.equal(files?.length, 500, "the listing stops at the workspace bound");
+  assert.ok(new Set(files?.map((file) => file.path)).has("row-000.csv"), "the first files are the ones listed");
+});
+
+test("a cancelled run's leftover file can be published as an artifact by the reader", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "publish-leftover-file");
+  const sessionId = await createSession(api, "Publish leftover file");
+  const run = await startRun(api, sessionId, "Write the results, then wait for me");
+  assert.equal(run.status, 200);
+  const streamed = readUntilTerminalEvents(run);
+  await waitForGatewayTurn(api, 1);
+  const workspace = sessionWorkspace(api, sessionId);
+  await mkdir(workspace, { recursive: true });
+  await writeFile(resolve(workspace, "stats.csv"), "value\n1\n");
+  assert.equal((await cancelRun(api, sessionId)).status, 200);
+  const cancelled = (await streamed).find((event) => event.type === "run.cancelled");
+  assert.ok(cancelled);
+  const runId = String(cancelled.runId);
+
+  const published = await publishWorkspaceFile(api, sessionId, { path: "stats.csv", runId });
+  assert.equal(published.status, 201);
+  const { artifact, version } = await published.json() as PublishedArtifact;
+  assert.equal(artifact.logicalName, "stats.csv");
+  assert.equal(version.version, 1);
+  assert.equal(version.sourcePath, "stats.csv");
+  // `stats.csv` was written into the workspace while the run was in flight, so
+  // the scan is its only attribution and the cancelled run is its producer.
+  assert.equal(version.turnId, runId, "the producing run is the version's turnId");
+  // The reader published it: the version keeps the declared origin the
+  // reviewer workflow reads, but the artifact records who acted and from which
+  // run, so it does not pass as a model declaration.
+  assert.equal(artifact.origin, "llm_declared");
+  assert.equal(artifact.originMeta?.publishedBy, "reader");
+  assert.equal(artifact.originMeta?.publishedByRunId, runId);
+  assert.equal(artifact.originMeta?.declaredPath, "stats.csv");
+
+  // What 产物 lists is exactly the versions carrying a turnId; publishing is
+  // what puts the file there, not the cancel.
+  const outputs = await (await fetch(`${api.origin}/api/sessions/${sessionId}/artifact-outputs`, {
+    headers: authorization,
+  })).json() as Array<{ artifact: { id: string }; version: { id: string; turnId?: string; version: number } }>;
+  assert.equal(outputs.length, 1);
+  assert.equal(outputs[0]?.artifact.id, artifact.id);
+  assert.equal(outputs[0]?.version.id, version.id);
+  assert.equal(outputs[0]?.version.turnId, runId);
+
+  // The route refuses what is not a real file inside this Session, and a run
+  // that does not belong to the Session.
+  // An uploaded file is already registered as an import. Publishing it from a
+  // cancelled run's notice must not stamp that run on it.
+  const upload = new FormData();
+  upload.append("files", new Blob(["value\n2\n"], { type: "text/csv" }), "experiment.csv");
+  const uploaded = await fetch(`${api.origin}/api/sessions/${sessionId}/workspace/upload`, {
+    body: upload,
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(uploaded.status, 201);
+  const refusedImport = await publishWorkspaceFile(api, sessionId, { path: "experiment.csv", runId });
+  assert.equal(refusedImport.status, 409);
+  assert.equal((await refusedImport.json() as { code?: string }).code, "WORKSPACE_FILE_NOT_RUN_OUTPUT");
+  assert.equal((await (await fetch(`${api.origin}/api/sessions/${sessionId}/artifact-outputs`, {
+    headers: authorization,
+  })).json() as unknown[]).length, 1, "the refusal adds no version to 产物");
+
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "../outside.csv", runId })).status, 400);
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "/etc/passwd", runId })).status, 400);
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "absent.csv", runId })).status, 404);
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "stats.csv", runId: "missing-run" })).status, 404);
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "stats.csv" })).status, 400);
+  assert.equal((await fetch(`${api.origin}/api/sessions/missing/workspace/artifacts`, {
+    body: JSON.stringify({ path: "stats.csv", runId }),
+    headers: jsonHeaders,
+    method: "POST",
+  })).status, 404);
+});
+
+test("Reviewer stop has its own route and does not cancel an Agent run", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "reviewer-stop-isolation");
+  const sessionId = await createSession(api, "Reviewer isolation");
+  const run = await startRun(api, sessionId, "Analyze the dataset");
+  const streamed = readUntilTerminal(run);
+  await waitForGatewayTurn(api, 1);
+
+  const reviewerCancel = await cancelReviewer(api, sessionId);
+  assert.equal(reviewerCancel.status, 409, "the dedicated route is registered and only acts on reviews");
+  assert.match((await reviewerCancel.json() as { error: string }).error, /No Reviewer Specialist review is active/);
+  assert.equal((await listRuns(api, sessionId))[0]?.status, "running", "Reviewer Stop leaves the Agent run alone");
+
+  assert.equal((await cancelRun(api, sessionId)).status, 200);
+  assert.ok((await streamed).includes("run.cancelled"));
+});
+
+test("a stuck Session does not block runs in another Session", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "run-isolation");
+  const stuckSessionId = await createSession(api, "Session A");
+  const otherSessionId = await createSession(api, "Session B");
+
+  const stuckRun = await startRun(api, stuckSessionId, "Hang here");
+  assert.equal(stuckRun.status, 200);
+  const stuckStream = readUntilTerminal(stuckRun);
+  await waitForGatewayTurn(api, 1);
+
+  const otherRun = await startRun(api, otherSessionId, "Run in the other Session");
+  assert.equal(otherRun.status, 200, "the server isolates run admission per Session");
+  const otherStream = readUntilTerminal(otherRun);
+  await waitForGatewayTurn(api, 1);
+
+  assert.equal((await cancelRun(api, otherSessionId)).status, 200, "each Session cancels its own run");
+  assert.ok((await otherStream).includes("run.cancelled"));
+
+  // Session A was never touched by Session B's cancel and is still running.
+  assert.equal((await cancelRun(api, stuckSessionId)).status, 200);
+  assert.ok((await stuckStream).includes("run.cancelled"));
+});
+
+test("cancelling a blocked run persists the approval's terminal state and the tool input in the replay", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "blocked-cancel-replay", startBlockingPermissionGateway);
+  const sessionId = await createSession(api, "Blocked cancel replay", { approvalMode: "ask_for_dangerous" });
+
+  const blocked = await createRun(api, sessionId, "Run code and wait for approval");
+  await waitForGatewayTurn(api, 1);
+  await waitForRunStatus(api, sessionId, blocked.id, "blocked");
+  assert.equal((await cancelRunById(api, sessionId, blocked.id)).status, 202);
+  assert.equal(wakeStopped(api, sessionId), true, "stopping the active run by ID closes the same gate");
+  await waitForRunStatus(api, sessionId, blocked.id, "cancelled");
+
+  const eventsResponse = await fetch(
+    `${api.origin}/api/sessions/${sessionId}/runs/${blocked.id}/events`,
+    { headers: authorization },
+  );
+  assert.equal(eventsResponse.status, 200);
+  const events = await eventsResponse.json() as SessionRunEvent[];
+
+  const requiredIndex = events.findIndex((record) => record.event.type === "permission.required");
+  assert.ok(requiredIndex >= 0, "the approval request itself is part of the replay");
+
+  if (onJiuwenSwarm) {
+    // JiuwenSwarm's permission engine gates the call before it starts: with the run cancelled while
+    // still waiting on a decision that never came, the call never actually began, so "tool.started"
+    // (which the built-in loop emits as soon as the model asks for the call, ahead of any approval
+    // gate) never fires here either. The call's arguments are still in the replay, in the approval
+    // request's own summary text.
+    const required = events[requiredIndex]!;
+    assert.ok(required.event.type === "permission.required");
+    assert.match(required.event.request.summary, /printf 1/, "the replayed approval request keeps the call's arguments");
+  } else {
+    const started = events.find((record) => record.event.type === "tool.started" && record.event.trace.name === "run_shell");
+    assert.ok(started?.event.type === "tool.started");
+    assert.match(JSON.stringify(started.event.trace.args ?? {}), /printf 1/, "the replayed tool call keeps its arguments");
+  }
+
+  const resolvedRecords = events.filter((record) => record.event.type === "permission.resolved");
+  assert.equal(resolvedRecords.length, 1, "the terminal state is published exactly once");
+  const resolved = resolvedRecords[0]!;
+  assert.ok(resolved.event.type === "permission.resolved", "an undecided approval still reaches a terminal event");
+  assert.equal(resolved.event.request.state, "cancelled");
+  assert.ok(resolved.event.request.decidedAt, "the terminal state carries its decision time");
+  assert.ok(resolved.sequence > events[requiredIndex]!.sequence);
+});
+
+test("run child stream endpoint serves empty streams and rejects invalid ids", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "stream-endpoint", startBlockingPermissionGateway);
+  const sessionId = await createSession(api, "Stream endpoint", { approvalMode: "ask_for_dangerous" });
+  const blocked = await createRun(api, sessionId, "Run code and wait for approval");
+  await waitForGatewayTurn(api, 1);
+  await waitForRunStatus(api, sessionId, blocked.id, "blocked");
+
+  const empty = await fetch(
+    `${api.origin}/api/sessions/${sessionId}/runs/${blocked.id}/streams/tool-missing/events`,
+    { headers: authorization },
+  );
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), [], "a dangling stream reference reads as an empty stream");
+
+  const invalid = await fetch(
+    `${api.origin}/api/sessions/${sessionId}/runs/${blocked.id}/streams/..%2Fescape/events`,
+    { headers: authorization },
+  );
+  assert.equal(invalid.status, 400);
+
+  assert.equal((await cancelRunById(api, sessionId, blocked.id)).status, 202);
+  await waitForRunStatus(api, sessionId, blocked.id, "cancelled", true);
+});

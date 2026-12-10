@@ -1,0 +1,107 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, seatbeltRegex, seatbeltString, shimsCacheFromHost } from "./seatbelt.js";
+
+test("Seatbelt strings escape profile metacharacters", () => {
+  assert.equal(seatbeltString('a\\b"c'), '"a\\\\b\\"c"');
+});
+
+test("offline Seatbelt profile grants only declared writable roots", async () => {
+  const root = await mkdtemp(join(tmpdir(), "seatbelt-profile-"));
+  const workspace = join(root, "workspace");
+  const runtime = join(root, "runtime");
+  await Promise.all([mkdir(workspace), mkdir(runtime)]);
+  const profile = await buildSeatbeltProfile({ readPaths: [workspace, runtime], writePaths: [workspace] });
+  assert.match(profile, /\(deny default\)/);
+  assert.match(profile, /allow file-write\*/);
+  assert.match(profile, new RegExp(`${workspace.split("/").at(-1)}"\\)`));
+  assert.doesNotMatch(profile, new RegExp(`file-write\\*.*${runtime.split("/").at(-1)}"\\)`));
+  assert.doesNotMatch(profile, /network-outbound/);
+});
+
+test("networked Seatbelt profile grants only its loopback proxy port", async () => {
+  const root = await mkdtemp(join(tmpdir(), "seatbelt-network-"));
+  const profile = await buildSeatbeltProfile({
+    proxyPort: 32123,
+    readPaths: [root],
+    writePaths: [root],
+  });
+  assert.match(profile, /network-outbound \(remote ip "localhost:32123"\)/);
+  assert.doesNotMatch(profile, /network-outbound\)\s*$/m);
+  assert.doesNotMatch(profile, /remote tcp/);
+});
+
+test("the shim cache is read by file, never written, and never its directory", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-shim-")));
+  const workspace = join(root, "workspace");
+  const userTemp = join(root, "T");
+  await Promise.all([mkdir(workspace), mkdir(userTemp)]);
+  const shimsCache = await shimsCacheFromHost(userTemp);
+  assert.ok(shimsCache);
+  assert.equal(shimsCache.file, join(userTemp, "xcrun_db"));
+  const profile = await buildSeatbeltProfile({ readPaths: [workspace], shimsCache, writePaths: [workspace] });
+  // Read names the cache file and its temporary siblings one by one.
+  for (const literal of [`(literal "${join(userTemp, "xcrun_db")}")`, "xcrun_db-"]) {
+    const rule = profile.split("\n").find((line) => line.includes("file-read*") && line.includes(literal));
+    assert.ok(rule, `file-read* must name ${literal}`);
+  }
+  // The siblings are matched as a prefix of the same file name, not the directory,
+  // and only on the read side — there is exactly one regex rule.
+  const regexRules = profile.split("\n").filter((line) => line.includes("(regex #"));
+  assert.equal(regexRules.length, 1, regexRules.join("\n"));
+  const [cachePattern] = regexRules;
+  const pattern = cachePattern ?? "";
+  assert.ok(pattern.includes("file-read*"), pattern);
+  assert.ok(pattern.includes(`${join(userTemp, "xcrun_db")}-`), pattern);
+  // Write is absent on purpose: the grant only silences a warning that stderr
+  // stripping already keeps from the model, and it would let sandboxed code
+  // leave bytes in a host cache that unsandboxed Xcode tools read. Removing
+  // this assertion is how a later reader "fixes" the remaining stderr line.
+  assert.doesNotMatch(
+    profile,
+    /file-write\*[^\n]*xcrun_db/,
+    "the shim cache must never be writable: sandboxed code would own host state",
+  );
+  assert.doesNotMatch(profile, new RegExp(`file-(?:read|write)\\* \\(subpath "${userTemp}"\\)`));
+});
+
+test("an absent per-user temp directory leaves the profile unchanged", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-noshim-")));
+  const profile = await buildSeatbeltProfile({ readPaths: [root], writePaths: [root] });
+  assert.doesNotMatch(profile, /xcrun_db/);
+  const blank = await buildSeatbeltProfile({
+    readPaths: [root],
+    shimsCache: await shimsCacheFromHost("   "),
+    writePaths: [root],
+  });
+  assert.equal(blank, profile);
+});
+
+test("regex operands escape path metacharacters without a second pass", () => {
+  assert.equal(seatbeltRegex("/a.b/x-"), '#"/a\\.b/x-"');
+  assert.equal(seatbeltRegex("/a+b/x-"), '#"/a\\+b/x-"');
+  // A quote would otherwise close the Scheme string early.
+  assert.equal(seatbeltRegex(`/a"b`), '#"/a\\"b"');
+});
+
+// Seatbelt mounts nothing, so the directory it starts in is a host directory:
+// the API's logical `/workspace` spelling is resolved against the real root,
+// and a cwd that already names a host path is kept as it is (#2071).
+test("the Seatbelt cwd resolves a logical workspace path to the host root", async () => {
+  const root = await mkdtemp(join(tmpdir(), "seatbelt-workspace-"));
+  const child = join(root, "agent", "work");
+  await mkdir(child, { recursive: true });
+  assert.equal(seatbeltHostCwd(child, root, "/workspace/agent/work"), child);
+  assert.equal(seatbeltHostCwd(child, root, "/workspace"), root);
+  assert.equal(seatbeltHostCwd(child, root, "."), root);
+  // The Runner reports host paths now, so a carried-over cwd is one of those.
+  assert.equal(seatbeltHostCwd(child, root, join(child, "agent")), join(child, "agent"));
+});

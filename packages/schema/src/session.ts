@@ -1,0 +1,857 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import type {
+  ArtifactAnnotation,
+  ArtifactOrigin,
+  ScientificArtifact,
+  ScientificArtifactKind,
+  ScientificArtifactVersion,
+} from "./artifact-provenance.js";
+import type { ConnectorId } from "./connectors.js";
+import type { EvolveRun } from "./evolution.js";
+import type { ExecutionOutcome, ManagedExecution } from "./execution.js";
+import type { ModelRunInfo, ModelThinkingEffort, ModelThinkingMode } from "./model-usage.js";
+import type { IdeaTreePhase, IdeaTreeRunSettingsSnapshot } from "./idea-tree.js";
+import type { PermissionAction, PermissionRequest } from "./permission.js";
+import type { ApprovalMode, PlanSnapshot } from "./plan.js";
+import type { ArtifactReviewRun, PromptSkillLibraryRef, ReviewerSkipReason } from "./provenance.js";
+import type { RemoteJob } from "./remote-job.js";
+import type { EffectiveRuntimeSettings, EnabledSkillLibrary, IdeaTreeSettingsOverride, ReviewerSpecialistLevel, RuntimeSettingsOverrides, SessionReviewerSpecialistSettings, SkillSelectionMode, TimeoutKind } from "./runtime-settings.js";
+import type { Subagent, SubagentStep, SubagentUsage } from "./subagent.js";
+
+export const SESSION_TITLE_MAX_CHARACTERS = 24;
+export const UNTITLED_SESSION_TITLE = "Untitled session";
+
+export function fallbackSessionTitle(createdAt = new Date().toISOString()): string {
+  const match = createdAt.match(/^\d{4}-(\d{2}-\d{2})T(\d{2}:\d{2})/);
+  return match ? `Session ${match[1]} ${match[2]}` : UNTITLED_SESSION_TITLE;
+}
+
+export function createLocalSessionTitle(
+  message: string,
+  createdAt?: string,
+  maxCharacters = SESSION_TITLE_MAX_CHARACTERS,
+): string {
+  const normalized = message.replace(/\s+/gu, " ").trim();
+  if (!normalized) return fallbackSessionTitle(createdAt);
+  const characters = Array.from(normalized);
+  if (characters.length <= maxCharacters) return normalized;
+  // A prefix is not a summary. Keep a neutral provisional title until the
+  // background model can produce a complete phrase; never store UI ellipses.
+  return fallbackSessionTitle(createdAt);
+}
+
+/**
+ * Whether a Session still carries the provisional name its first message
+ * earned: the untouched sentinel, or the neutral timestamp placeholder that a
+ * long first message stores until background naming replaces it.
+ */
+export function isProvisionalSessionTitle(title: string, createdAt: string): boolean {
+  return title === UNTITLED_SESSION_TITLE || title === fallbackSessionTitle(createdAt);
+}
+
+/** Persisted separately from archive state; archive/restore never unlocks evidence. */
+export interface ScientificMemorySummary {
+  kind: "summary";
+  nodeCount: number;
+  relationshipCount: number;
+  nodeTypes: Array<{ label: string; count: number; examples: string[] }>;
+  relationshipTypes: Array<{ type: string; count: number }>;
+}
+
+export interface ResearchSnapshot {
+  operationId: string;
+  packageChecksum: string;
+  role: "imported_snapshot" | "research_copy";
+  state: "importing" | "ready" | "failed";
+  sessionIds: string[];
+  createdAt: string;
+  sourceSnapshotSessionId?: string;
+  /** Server-owned immutable package relative to the data directory. */
+  storagePath?: string;
+  snapshotChecksum?: string;
+  continuationAvailable?: boolean;
+  /**
+   * The package declared an immutable payload it did not carry (a version or CAS
+   * object). The copy stays continuable, but it is not whole: results produced on
+   * it are not reproducible (#1532).
+   */
+  continuationDowngraded?: boolean;
+  /** The declared omissions that make the copy degraded, verbatim. */
+  missingImmutableEvidence?: string[];
+  /** Original package scope; copying does not recover omitted history. */
+  exportLevel?: "necessary" | "complete";
+  historyLimited?: boolean;
+  omissions?: string[];
+  /** Compact, non-restorable view when a package includes memory summary only. */
+  scientificMemorySummary?: ScientificMemorySummary;
+}
+
+export interface ResearchContinuationOperation {
+  id: string;
+  sourceSessionId: string;
+  sourceMessageId?: string;
+  state: "copying" | "ready" | "failed";
+  createdAt: string;
+  sessionIds?: string[];
+  entrySessionId?: string;
+  error?: string;
+}
+
+export function isEvidenceSessionReadOnly(session: Pick<Session, "researchSnapshot"> | undefined): boolean {
+  const snapshot = session?.researchSnapshot;
+  return Boolean(snapshot && (snapshot.role === "imported_snapshot" || snapshot.state !== "ready"));
+}
+
+export interface Session {
+  researchSnapshot?: ResearchSnapshot;
+  /** Server-owned branch boundary; points to the immediate source, never a live link. */
+  conversationBranch?: {
+    sourceSessionId: string;
+    sourceMessageId: string;
+    inheritedMessageId: string;
+    createdAt: string;
+    omissions: string[];
+  };
+  approvalMode: ApprovalMode;
+  /** Separate, opt-in authorization for reviewed low-risk Session configuration. */
+  autoApplyLowRiskConfiguration?: boolean;
+  archivedAt?: string;
+  createdAt: string;
+  /** Compatibility mirror of the effective enabledConnectorIds. */
+  enabledConnectorIds: ConnectorId[];
+  /** Compatibility mirror of the effective enabledSkillIds. */
+  enabledSkillIds: string[];
+  id: string;
+  /** Compatibility mirror of the effective modelId. */
+  modelId?: string;
+  /** Compatibility mirror of the effective conversation thinking effort. */
+  thinkingEffort?: ModelThinkingEffort;
+  /** Compatibility mirror of the effective conversation thinking mode. */
+  thinkingMode?: ModelThinkingMode;
+  permissionEpochId: string;
+  projectId: string;
+  /** @deprecated Legacy Semantic Review catalog compatibility; no runtime reviewer consumes it. */
+  reviewModelId?: string;
+  /** @deprecated Legacy Semantic Review catalog compatibility. */
+  reviewCriteria: string[];
+  /** @deprecated Legacy Semantic Review catalog compatibility. */
+  reviewMode: "auto" | "manual";
+  /**
+   * Independent Session selection from the global remote catalog. Absent means the
+   * Session inherits the Project list; an empty array means this Session may not
+   * use any remote machine. Legacy selections implicitly include local execution.
+   */
+  remoteRunnerHostIds?: string[];
+  runnerIds?: string[];
+  /** Enables automatic Reviewer Specialist tasks for this Session only. */
+  reviewerAutomaticReviewEnabled: boolean;
+  /** Quick is the default; Deep adds semantic verification for this Session. */
+  reviewerSpecialistLevel: ReviewerSpecialistLevel;
+  /** @deprecated Legacy Semantic Review catalog compatibility; no runtime reviewer consumes it. */
+  semanticReviewEnabled: boolean;
+  settingsOverrides: RuntimeSettingsOverrides;
+  specialistId?: string;
+  title: string;
+  updatedAt: string;
+}
+
+/**
+ * Reference kind for composer/Markdown-chip links. `artifact` / `session` /
+ * `skill` are the user-message composer references (an `@artifact` read into
+ * context, an `@session` cross-session reference, an `@skill` activation).
+ * `evidence` / `artifact` / `sourcefile` / `dbrecord` are the memory-graph chip
+ * kinds that let a final report's prose cite graph nodes — `declare_claim`'s
+ * chip_map produces these (a Paper is never cited directly: the report cites an
+ * Evidence node that was extracted from it; an uploaded non-PDF data file is
+ * cited as a SourceFile; a database record this session retrieved via db_search
+ * is cited as a DbRecord). The alias → node-id map is persisted on the report
+ * Artifact version's `references` so the chips survive reloads.
+ */
+export type ComposerReferenceKind = "artifact" | "session" | "skill" | "evidence" | "sourcefile" | "dbrecord";
+
+export interface ComposerReference {
+  createdInSessionTitle?: string;
+  id: string;
+  kind: ComposerReferenceKind;
+  label: string;
+  origin?: ArtifactOrigin;
+  path?: string;
+  projectId?: string;
+  /** For evidence/sourcefile/dbrecord memory chips, the Session that owns the
+   *  cited node. A report may cite a node created in another Session of the
+   *  same project; the citation card reads it from this Session instead of the
+   *  report's. Absent on chip references persisted before it was recorded. */
+  sessionId?: string;
+  /** For artifact chips, pins the exact version cited by the claim. */
+  version?: number;
+}
+
+/** One retained record behind a runtime wake, in the shape the UI presents:
+ * what finished and how, never the model-facing text about it. `sourceId` is
+ * the Execution or timer id the activity panel can be pointed at. */
+export interface RuntimeNoticeRecord {
+  agentId: string;
+  kind: "execution" | "timer";
+  /** Reminder text the owner wrote for itself; timers only. */
+  message?: string;
+  /** How the run ended, when it is not what `state` alone says: a command that
+   * exited non-zero is a completed execution whose work failed. Executions
+   * only; absent on records written before the field existed. */
+  outcome?: ExecutionOutcome;
+  runnerId?: string;
+  sourceId: string;
+  /** Outcome recorded when the notice was delivered; executions only. */
+  state?: ManagedExecution["state"];
+}
+
+/** Runtime-originated records delivered with a turn: completed background
+ * Executions and fired timers. `prompt` is model-facing text and is never the
+ * user-visible message body; the counts and `records` let the UI summarize
+ * it without parsing that text. `records` is absent on notices persisted
+ * before it existed. */
+export interface RuntimeNotice {
+  executions: number;
+  prompt: string;
+  records?: RuntimeNoticeRecord[];
+  /** Set when this wake follows a genuinely interrupted run: that run's id.
+   *  Deliberately distinct from EvolveRun.resumedFromRunId, which means an
+   *  evolve run continuing another evolve run. */
+  wakeAfterRunId?: string;
+  /** 1-based attempt number in the wake chain; the interrupted run is attempt 1. */
+  wakeAttempt?: number;
+  timers: number;
+}
+
+export interface ChatMessage {
+  /** Durable conversational-configuration card; independent of task runs. */
+  configurationRequestId?: string;
+  annotations?: ArtifactAnnotation[];
+  content: string;
+  createdAt: string;
+  id: string;
+  kind?: "message" | "review_notice" | "reviewer_checkpoint" | "timeout_notice" | "wake_notice" | "configuration_notice";
+  modelId?: string;
+  modelName?: string;
+  /** Canonical provider transcript for this assistant turn. It is replayed to
+   * the configured model but is not used as the user-visible message body. */
+  modelContext?: Array<Record<string, unknown>>;
+  references?: ComposerReference[];
+  /** Runtime records that rode along with this turn. The model input re-attaches
+   * `prompt`; the transcript keeps it out of `content` so a runtime wake is
+   * never rendered as something the user typed. */
+  runtimeNotice?: RuntimeNotice;
+  reviewerCheckpoint?: {
+    error?: string;
+    /** Persisted live progress for the current Reviewer Specialist stage. */
+    progress?: {
+      artifactLogicalName: string;
+      artifactCompleted?: number;
+      artifactTotal?: number;
+      completed: number;
+      failed: number;
+      phase?: "quick" | "preparing" | "computation" | "citation";
+      queued: number;
+      running?: string;
+      total: number;
+    };
+    skipReason?: ReviewerSkipReason;
+    status: "completed" | "failed" | "running" | "skipped";
+    toolCallId: string;
+  };
+  role: "assistant" | "user";
+  timeout?: {
+    kind: TimeoutKind;
+    reason: string;
+    timeoutMs: number;
+  };
+}
+
+export interface SessionDetail extends Session {
+  messages: ChatMessage[];
+}
+
+export interface WorkspaceFile {
+  modifiedAt: string;
+  path: string;
+  previewKind?: ScientificArtifactKind;
+  provenance?: WorkspaceFileProvenanceSummary;
+  size: number;
+}
+
+export type WorkspaceFileOrigin =
+  | "agent"
+  | "mcp-download"
+  | "remote-compute"
+  | "subagent"
+  | "system"
+  | "tool"
+  | "unknown"
+  | "upload";
+
+export type WorkspaceFileOriginMeta = Record<string, boolean | number | string | null>;
+
+export interface WorkspaceFileProvenanceSummary {
+  fileId: string;
+  origin: WorkspaceFileOrigin;
+  recordedAt: string;
+  revisionId: string;
+}
+
+/** Stable logical identity of one file while it remains in a Session workspace. */
+export interface WorkspaceFileRecord {
+  createdAt: string;
+  currentRevisionId: string;
+  deletedAt?: string;
+  id: string;
+  path: string;
+  projectId: string;
+  sessionId: string;
+  /** Snapshot used when the source Session is later deleted. */
+  sessionTitle: string;
+  updatedAt: string;
+}
+
+/** Immutable attribution for one observed content state of a Workspace file. */
+export interface WorkspaceFileRevision {
+  publicationSequence?: number;
+  artifactVersionIds: string[];
+  contentHash?: string;
+  createdAt: string;
+  executionRunId?: string;
+  fileId: string;
+  id: string;
+  modifiedAt: string;
+  origin: WorkspaceFileOrigin;
+  originMeta?: WorkspaceFileOriginMeta;
+  parentRevisionId?: string;
+  path: string;
+  projectId: string;
+  runId?: string;
+  sessionId: string;
+  size: number;
+  subagentId?: string;
+  toolCallId?: string;
+  toolName?: string;
+}
+
+export interface WorkspaceFileRevisionInput {
+  /** Trusted local Runner receipt. Not a user-supplied ordering number. */
+  publicationVersion?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
+  artifactVersionId?: string;
+  contentHash?: string;
+  executionRunId?: string;
+  mode: "link" | "observe" | "write";
+  modifiedAt: string;
+  origin: WorkspaceFileOrigin;
+  originMeta?: WorkspaceFileOriginMeta;
+  parentRevisionId?: string;
+  path: string;
+  runId?: string;
+  size: number;
+  subagentId?: string;
+  toolCallId?: string;
+  toolName?: string;
+}
+
+export interface WorkspaceFileSourceSession {
+  deleted: boolean;
+  id: string;
+  title: string;
+}
+
+export interface WorkspaceFileLineageEntry {
+  fileId: string;
+  origin: WorkspaceFileOrigin;
+  path: string;
+  revisionId: string;
+  session: WorkspaceFileSourceSession;
+}
+
+export interface WorkspaceFileArtifactLink {
+  artifactId: string;
+  name: string;
+  version: number;
+  versionId: string;
+}
+
+export interface WorkspaceFileProvenance {
+  artifacts: WorkspaceFileArtifactLink[];
+  currentRevision: WorkspaceFileRevision;
+  file: WorkspaceFileRecord;
+  lineage: WorkspaceFileLineageEntry[];
+  revisions: WorkspaceFileRevision[];
+  sourceSession: WorkspaceFileSourceSession;
+}
+
+export type WorkbenchSearchResultKind = "artifact" | "project" | "session";
+
+/** Why an artifact's body was not searched, in the words the searchability
+ *  predicate uses: `binary` — its type is not text; `not_text` — neither the type
+ *  nor the extension says it is; `too_large` — text, but over the ceiling. */
+export type ArtifactContentUnsearchableReason = "binary" | "not_text" | "too_large";
+
+export interface WorkbenchSearchResult {
+  /** A one-line English description; the fields below carry its parts for a client that shows them in its own language. */
+  detail: string;
+  id: string;
+  kind: WorkbenchSearchResultKind;
+  label: string;
+  path?: string;
+  projectId: string;
+  sessionId?: string;
+  projectName?: string;
+  /** For an artifact: the title of the Session that created it, absent when that Session was deleted. */
+  sessionTitle?: string;
+  /** For a Session matched by its message text: the newest matching line, clipped
+   *  around the needle and including ellipses when it was cut. The scan and its
+   *  per-Session caps run from the newest turn backwards, so this is the line a
+   *  reader is most likely to remember writing. Both clients render it under the
+   *  label; `detail` alone is their Project line. */
+  snippet?: string;
+  /** For an artifact found by its **name** when the query could not read its
+   *  body: why. Set only when the body is genuinely unsearchable, so a client
+   *  can say "content not searchable (binary file)" rather than leave the reader
+   *  wondering why a row that matched has no matching line. Absent when the body
+   *  was searched, when it is searchable text and the name is what matched, and
+   *  on every row that is not an artifact. */
+  contentUnsearchable?: ArtifactContentUnsearchableReason;
+  archived?: boolean;
+  origin?: ArtifactOrigin;
+  /** When this row last changed, so a client can order a group newest first:
+   *  a Session's own stamp, an artifact's, or — for a Project — the stamp of
+   *  the newest Session inside it. The route promises no order of its own. */
+  updatedAt?: string;
+}
+
+export interface WorkbenchSearchResponse {
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+  results: WorkbenchSearchResult[];
+  total: number;
+}
+
+export interface ToolTrace {
+  /** Structured tool arguments as issued by the model. */
+  args?: Record<string, unknown>;
+  /** Full structured tool result details, when the tool provides them. */
+  details?: unknown;
+  id: string;
+  /** Serialized tool arguments; carried by tool.started and kept by the timeline. */
+  input?: string;
+  /** Only set by pre-stream records that were truncated at emission. */
+  inputTruncated?: boolean;
+  name: string;
+  /** Inline result text; only present on pre-stream records. New records reference a stream. */
+  output?: string;
+  /** Total characters of the tool result stored in the referenced stream. */
+  outputChars?: number;
+  /** Child stream holding the full tool output, e.g. "tool-<toolCallId>". */
+  outputStream?: string;
+  outputTruncated?: boolean;
+  /** Bounded final-result evidence retained in the main stream for collapsed replay. */
+  preview?: string;
+  /** Actual returned literature records for this result, never provider total hits. */
+  paperCount?: number;
+  status: "completed" | "failed" | "running";
+  summary?: string;
+}
+
+export type SessionRunStatus =
+  | "queued"
+  | "running"
+  | "blocked"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+
+/** Why a run is parked in `blocked`, and which pending request resolves it.
+ *  Older records predate the field and omit it. Cleared on every terminal
+ *  status: a finished run must not claim to still be waiting. */
+export type SessionRunBlockedReason =
+  | { kind: "permission"; requestId: string }
+  | { kind: "configuration"; requestId: string };
+
+/**
+ * What a run was last waiting on when it ended (#1765).
+ *
+ * `blockedReason` cannot answer this: it is cleared the moment the run stops
+ * being parked, so a turn that ended *because* an authorization went unanswered
+ * left no trace of which question it was. This field is the terminal record of
+ * that wait, separate from the live `blocked` state so the two never disagree
+ * about whether the run is still waiting.
+ *
+ * Only written when a wait is what ended the run, at the moment the run reaches
+ * a terminal status. Absent everywhere else, and absent on records written
+ * before it existed.
+ */
+export interface SessionRunEndedOn {
+  kind: "permission";
+  /** The request the run was waiting on. */
+  requestId: string;
+  action: PermissionAction;
+  resource: string;
+  /** How the wait ended. `expired` is a question nobody answered; `cancelled`
+   *  is a wait the run's own teardown cut short. Only `expired` is written
+   *  today: an aborted wait leaves the request `cancelled` and the run ends
+   *  through its ordinary cancellation exit, which is already legible from the
+   *  run's own status. The `cancelled` member stays for records written by
+   *  versions that did attribute it, so an old record still reads correctly. */
+  outcome: "cancelled" | "expired";
+  /** The wait limit in force, in ms; 0 was unbounded. Absent when the request
+   *  predates the field. */
+  waitTimeoutMs?: number;
+}
+
+export interface SessionRun {
+  /** Trusted notification context, never accepted from SendMessageRequest. */
+  notificationDelivery?: {
+    sessionId: string; agentId: string; epoch: number; agentEpoch: number;
+    notifications: Array<{ id: string; sessionId: string; agentId: string; kind: "execution" | "timer"; sourceId: string; message: string; createdAt: number; readAt?: number }>;
+  };
+  automaticWake?: boolean;
+  /** The interrupted run this automatic wake follows. Absent for every other run. */
+  wakeAfterRunId?: string;
+  /** 1-based attempt number in a wake chain; the interrupted run is attempt 1. */
+  wakeAttempt?: number;
+  /** Server-created continuation after a conversational configuration request. */
+  configurationContinuation?: { requestId: string; sourceRunId: string; connectorName: string };
+  /** Durable model/tool boundary for resuming this same run after a configuration decision. */
+  configurationCheckpoint?: {
+    requestId: string;
+    /** Legacy inline checkpoint. New checkpoints use the immutable CAS record. */
+    history?: Array<Record<string, unknown>>;
+    historyRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
+    stopGeneration: number;
+    committedAt: string;
+  };
+  /** True only while this run is durably parked for its configuration decision. */
+  configurationWait?: boolean;
+  configurationResume?: { requestId: string; decision: "apply" | "dismiss"; connectorName: string };
+  configurationNoticeMessageId?: string;
+  /** Set at each transition into `blocked`, cleared when the run resumes or
+   *  reaches a terminal status. Absent on records written before it existed. */
+  blockedReason?: SessionRunBlockedReason;
+  /** The authorization wait that ended this run, when one did (#1765).
+   *
+   *  Written at the same moment the run reaches a terminal status, and only
+   *  when an unanswered authorization is what stopped it. A run that waited on
+   *  a question and then carried on — because the question was answered, or
+   *  because something else stopped it later — does not carry this: the field
+   *  states why the run ended, not that a wait happened somewhere inside it. */
+  endedOn?: SessionRunEndedOn;
+  annotationIds: string[];
+  assistantMessageId?: string;
+  createdAt: string;
+  error?: string;
+  finishedAt?: string;
+  id: string;
+  prompt: string;
+  queueOrder: number;
+  references: ComposerReference[];
+  retryOfRunId?: string;
+  sessionId: string;
+  settingsSnapshot: EffectiveRuntimeSettings & IdeaTreeRunSettingsSnapshot & {
+    /** Frozen when queued; absent only for legacy persisted runs. Global Reviewer enablement remains a live gate. */
+    sessionReviewer?: SessionReviewerSpecialistSettings;
+  };
+  /** Version-pinned skill libraries declared as prompt sources for this run. */
+  skillLibraryRefs?: PromptSkillLibraryRef[];
+  startedAt?: string;
+  status: SessionRunStatus;
+  userMessageId?: string;
+  webForceRefresh?: boolean;
+}
+
+/** Producer identity and immutable evidence; createdAt on the envelope is storage time. */
+export interface AgentEventEvidence {
+  agentId: string;
+  agentRunId: string;
+  requestExecutionId: string;
+  recordedAt: string;
+  endedAt?: string;
+  turn: number;
+  responseId?: string;
+  contextRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
+  stateRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
+}
+
+export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
+  | { type: "mcp.readiness"; summary: string; agentId?: string }
+  /** Evidence with no chat equivalent. Bodies remain in immutable CAS objects. */
+  | { type: "agent.record"; name: "context.captured" | "state.committed" | "model.completed" | "context_recovery" | "preamble_continuation";
+      payloadRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string } }
+  /**
+   * A tool-using turn stopped on a preamble and was continued once (#1583).
+   * The transcript draws one line for it; `stalled` means the continuation also
+   * stopped on a preamble and no further invocation followed.
+   */
+  | { type: "turn.continued"; stalled?: boolean }
+  /**
+   * One model turn's provider-reported usage, persisted as it arrives.
+   *
+   * The run's usage ledger holds one row per invocation with the invocation's
+   * totals (#1109); without this record a reviewer could not recompute that row
+   * from the record directory, and this channel used to be consumed and dropped
+   * before it was ever written.
+   */
+  | { type: "model.usage"; turn: number; usage: {
+      cacheReadTokens?: number | null;
+      cacheWriteTokens?: number | null;
+      inputTokens: number;
+      outputTokens: number;
+      reasoningTokens?: number | null;
+      totalTokens: number;
+    } }
+  | { model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; type: "run.started" }
+  | { session: Session; type: "session.updated" }
+  /**
+   * The Session's approval policy was switched while this run's timeline was the
+   * one being written. Recorded only for a real change, so a replay reads back
+   * when the policy moved and in which direction; the tool calls after it are
+   * judged by `approvalMode`.
+   */
+  | {
+      approvalMode: ApprovalMode;
+      permissionEpochId: string;
+      previousApprovalMode: ApprovalMode;
+      type: "session.approval_mode.changed";
+    }
+  | { run: SessionRun; type: "run.queued" }
+  | { reason?: string; run: SessionRun; status: SessionRunStatus; type: "run.status" }
+  /** The workspace listing at the moment of cancellation, in the same shape
+   *  `run.completed` carries. A run stopped before the model's `declare_artifact`
+   *  call leaves its files in the workspace with no artifact version, so the
+   *  reader needs the list to decide what to publish. Absent on records written
+   *  before the field existed, and when the listing itself could not be read. */
+  | { files?: WorkspaceFile[]; reason?: string; runId: string; type: "run.cancelled" }
+  | { droppedEvents: number; type: "run.history.truncated" }
+  | { phase: "thinking"; turn: number; type: "agent.phase" }
+  | { delta: string; responseId?: string; turn: number; type: "assistant.thinking.delta" }
+  | { content: string; responseId?: string; truncated?: boolean; turn: number; type: "assistant.thinking.snapshot" }
+  | { delta: string; responseId?: string; type: "assistant.delta" }
+  | { content: string; responseId?: string; truncated?: boolean; type: "assistant.snapshot" }
+  /**
+   * One actual model invoke attempt begins. Its text/thinking deltas and the
+   * matching assistant.response.settled carry the same `responseId`, so the
+   * timeline can keep one Markdown container even when audit events (e.g. an
+   * approval-policy switch) interleave. Old records predate the identity and
+   * omit it entirely.
+   */
+  | { responseId: string; turn: number; type: "assistant.response.started" }
+  /**
+   * The model invoke attempt settled (completed, failed, or was aborted).
+   * Terminal for that response only; the run may continue with a new identity.
+   */
+  | { responseId: string; turn: number; type: "assistant.response.settled" }
+  | { nodeId?: string; phase: IdeaTreePhase; treeId?: string; type: "idea_tree.phase" }
+  | { trace: ToolTrace; type: "tool.started" }
+  | { trace: ToolTrace; type: "tool.completed" }
+  | { chunk: string; toolCallId: string; type: "tool.output"; progress?: boolean }
+  | { changedPaths: string[]; files: WorkspaceFile[]; type: "workspace.changed" }
+  | { artifact: ScientificArtifact; type: "artifact.upserted"; version?: ScientificArtifactVersion }
+  | { plan: PlanSnapshot; type: "plan.updated" }
+  | { subagent: Subagent; type: "subagent.updated" }
+  | { step: SubagentStep; subagentId: string; type: "subagent.step" }
+  | { subagentId: string; type: "subagent.usage"; usage: SubagentUsage }
+  | { job: RemoteJob; type: "remote_job.proposed" }
+  /** An evolution search the agent designed and started from inside the
+   *  conversation. The card renders in the transcript where it was asked
+   *  for, so the search sits next to the sentence that motivated it. */
+  | { run: EvolveRun; type: "evolve_run.created" }
+  | { researchId: string; type: "idea_research.created" }
+  | { request: PermissionRequest; type: "permission.required" }
+  | { request: PermissionRequest; type: "permission.resolved" }
+  /**
+   * Full-access (Always Allow) approval mode auto-approved sandbox egress for
+   * one execution without showing a card. Publishing the authorization itself
+   * keeps those grants readable in the transcript and the trajectory after a
+   * reload; it never changes the approval policy and carries no credentials.
+   */
+  | {
+      /** The Agent that asked: "main" or "subagent:<id>". */
+      agentId: string;
+      authorizationId: string;
+      executionId: string;
+      hosts: string[];
+      purpose: string;
+      /** The owning run, repeated here so the record is self-describing. */
+      runId: string;
+      runnerId: string;
+      /** The grant only widens the one execution that consumes it. */
+      scope: "execution";
+      source: "always_allow";
+      type: "permission.auto_authorized";
+    }
+  | { review: ArtifactReviewRun; type: "artifact_review.completed" }
+  /**
+   * A persisted Reviewer Specialist card changed while a main-agent tool call
+   * is still in progress.  This lets the conversation render the same live
+   * card used by a manual review rather than a generic tool-call placeholder.
+   */
+  | { message: ChatMessage; type: "reviewer_checkpoint.updated" }
+  | { files: WorkspaceFile[]; message: ChatMessage; type: "run.completed" }
+  | { files?: WorkspaceFile[]; reason: string; type: "run.cancelled" }
+  | { error: string; errorCode: RunFailureCode; files?: WorkspaceFile[]; type: "run.failed" });
+
+/**
+ * Every stable failure class, as a value so a test can require that each one has
+ * a message in both locales. A new class reaches the UI only after its wording
+ * lands, which is what keeps a blank failure card from shipping.
+ */
+export const RUN_FAILURE_CODES = [
+  "SESSION_MODEL_UNAVAILABLE",
+  "invalid-tool-call",
+  "model-credential-missing",
+  "rate-limited",
+  "semantic-error",
+  "server-error",
+  // Named for the stream stopping, not for the run being "interrupted": a run
+  // status already uses that word for a run the reader or a restart stopped,
+  // and one surface cannot carry both meanings. Do not fold these back into
+  // `stream-interrupted`.
+  "stream-dropped",
+  "stream-unreadable",
+  "timeout",
+  "transport-error",
+  "unauthorized",
+] as const;
+
+/**
+ * Stable failure classes for a run. The classification accompanies the original
+ * error text rather than replacing it, so callers can branch on a code while
+ * the user still sees what the provider actually said.
+ */
+export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
+
+export interface SessionRunEvent {
+  createdAt: string;
+  event: RunStreamEvent;
+  runId: string;
+  sequence: number;
+  sessionId: string;
+}
+
+export interface CreateSessionRequest {
+  /** Compatibility shortcut for settingsOverrides.modelId. */
+  modelId?: string;
+  approvalMode?: ApprovalMode;
+  autoApplyLowRiskConfiguration?: boolean;
+  reviewCriteria?: string[];
+  reviewMode?: "auto" | "manual";
+  remoteRunnerHostIds?: string[];
+  runnerIds?: string[];
+  settingsOverrides?: RuntimeSettingsOverrides;
+  specialistId?: string;
+  title?: string;
+}
+
+export interface UpdateSessionRequest {
+  approvalMode?: ApprovalMode;
+  autoApplyLowRiskConfiguration?: boolean;
+  enabledConnectorIds?: ConnectorId[];
+  enabledSkillLibraries?: EnabledSkillLibrary[];
+  enabledSkillIds?: string[];
+  /** Idea Tree parameters overridden for this Session only; the fields left out
+   *  keep the global value. `null` clears the override, so the Session inherits
+   *  the global settings again. */
+  ideaTreeOverride?: IdeaTreeSettingsOverride | null;
+  modelId?: string;
+  reviewCriteria?: string[];
+  reviewMode?: "auto" | "manual";
+  /** Set to null to drop the override and inherit the Project's allowed machines. */
+  remoteRunnerHostIds?: string[] | null;
+  runnerIds?: string[] | null;
+  reviewModelId?: string;
+  reviewThinkingEffort?: ModelThinkingEffort;
+  semanticReviewEnabled?: boolean;
+  skillSelectionMode?: SkillSelectionMode;
+  specialistId?: string | null;
+  thinkingEffort?: ModelThinkingEffort;
+  thinkingMode?: ModelThinkingMode;
+  title?: string;
+}
+
+/**
+ * The thinking choices the Session's effective model accepts — the same ones
+ * the composer offers — so a client can refuse a value the model would not
+ * honor instead of letting it be narrowed silently.
+ */
+export interface SessionThinkingControls {
+  efforts: ModelThinkingEffort[];
+  /** Absent when the Session resolves to no model. */
+  modelId?: string;
+  modelName?: string;
+  modes: ModelThinkingMode[];
+  supported: boolean;
+}
+
+export interface SendMessageRequest {
+  annotationIds?: string[];
+  content: string;
+  references?: ComposerReference[];
+  /** Version-pinned skill libraries the application used to assemble this prompt. */
+  skillLibraryRefs?: PromptSkillLibraryRef[];
+  webForceRefresh?: boolean;
+}
+
+export interface CreateSkillEvolutionRunRequest {
+  targetLibraryId?: string;
+}
+
+/** Stop also disables automatic wakeups when no foreground run is active. */
+
+export interface CancelRunResult {
+  cancelled: boolean;
+  runId?: string;
+  sessionId: string;
+}
+
+export interface UploadFileRequest {
+  content: string;
+  path: string;
+}
+
+export type WorkspaceConflictPolicy = "reject" | "overwrite" | "rename";
+
+export interface WorkspaceUploadItemResult {
+  error?: string;
+  hash?: string;
+  originalName: string;
+  path?: string;
+  /** Byte size of the uploaded content; absent on failed entries. */
+  size?: number;
+  status: "created" | "overwritten" | "renamed" | "failed";
+}
+
+export interface WorkspaceUploadResult {
+  errors: Array<{ error: string; name: string }>;
+  files: WorkspaceFile[];
+  uploaded: WorkspaceUploadItemResult[];
+}
+
+export interface WorkspaceCapabilities {
+  maxFileBytes: number;
+  maxRequestBytes: number;
+  maxWorkspaceBytes: number;
+}
+
+export interface ApiError {
+  code?: string;
+  details?: Record<string, unknown>;
+  error: string;
+}

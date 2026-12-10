@@ -1,0 +1,280 @@
+# perf-budget — CI timing guards
+
+耗时看护门禁：把壳（shell）/ start-stack（stack）/ jiuwenswarm（jw）/
+首对话 api 域共 **四域**已打好的 `[SD-PERF]` / `[perf]` / `[warmup]`
+毫秒打点，变成可判定的两层预算（挂死预算 + 回归预算）。设计文档见
+`mac-design` 仓 `perf-guard/design/P1_耗时看护体系设计.md` §4。
+
+## 一分钟上手
+
+```bash
+# 本地一键六指标（macOS，对现成 DMG 跑全链：安装时长→包大小→
+# 首启/热启两轮冒烟→卸载残留→HTML 报告，约 5 分钟）
+bash scripts/perf-local-metrics.sh --dmg <path-to-DMG>
+#   DMG 缺省依次找 application/release/*-mac*.dmg、$SD_PERF_DMG_DIR
+#   --skip-smoke        只跑安装时长+包大小+报告（快速模式）
+#   输出 release/perf-local/<时间戳>/（D3 JSON + 各门禁日志 + perf_report.html）
+#   冒烟需 App 未在运行（Electron 单实例锁）；单门禁失败不中断链
+
+# 判定一份 shell.log（出包冒烟后跑；退出码 0=过 / 1=挂死 / 2=用法错 / 3=零判定行）
+node scripts/perf-gate.mjs ~/Library/Logs/sd-shell/shell.log
+
+# CI / 脚本消费
+node scripts/perf-gate.mjs <log> --json
+node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
+node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
+
+# 单测（44 项，fixture 钉死 2026-11-24 真机实数）
+node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
+```
+
+## 机制（四件怎么配合）
+
+```text
+shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切会话，
+                                        provisioning 标记分 first/warm 档）
+              │
+              ▼ 事件对差值（同域减 offset；跨域用 ISO 墙钟）
+        {component: durationMs}
+              │
+              ▼ perf-verdict.mjs + perf-budget.json
+        五态判定：ok / regression / hang / blocked（从属归因）/ skipped（合法禁用）
+              │
+              ▼ perf-gate.mjs（CLI）
+        报告 + 退出码（hang=1；regression 默认 warn=0，
+        --fail-on-regression 或两连击时=1）
+```
+
+### 判定规则
+
+| 判定 | 条件 | 后果 |
+| --- | --- | --- |
+| `ok` | 两层线内 | — |
+| `regression` | 超 `baselineMs × 1.4` 但未超 `hangMs` | **warn**（退出码仍 0）；连续第 2 次由外层升为 fail |
+| `hang` | 超 `hangMs`；**或事件对缺失**（ready/healthy 行从未出现） | **fail**（退出码 1，带缺失事件归因） |
+| `blocked` | 事件对缺失**仅因上游组件挂死**（如 jw 没起来 → AGENT-READY 不会发） | 归因到**根**（`BLK ... blocked by jw-ready`——报根因不报中间跳，F6），不重复计数 |
+| `skipped` | 组件被合法禁用——会话里有栈侧显式 `*-skipped` 打点（F7：`SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE=0` 等文档化配置） | 可见不判定（`SKP ... feature off`），不算 hang |
+
+**退出码**：0 过 / 1 有 hang / 2 用法错 / **3 会话存在但零判定行**（什么都没测到——reuse / wizard 路径目前不发 kind 标记，属覆盖缺口信号而非通过）。
+
+规则细节：
+
+- **缺失即挂死**：组件的 healthy 事件没到，本身就是挂死信号——判
+  hang 而不是放过（W25 教训：门禁全绿但用户等几分钟的形态不允许
+  重现）。
+- **零判定 = exit 3**：一个没测到任何东西的 run 不允许报绿（同 W25
+  形态的 CI 版）。
+- **分档判定**：`first`（首启）与 `warm`（热启短路）用各自预算表；
+  混档必误报。识别不了档位（reuse/wizard 路径无标记）报 note 拒猜。
+- **从属归因**：`BLOCKED_BY` 表实现（jw→agent-ready→shell-ui/warmup
+  传递闭包求根）——一次 jw 挂死只红一条，级联行标 blocked；
+  `agent-ready` 的 180s 与运行时常量 `AGENT_READY_TIMEOUT_MS` 对齐
+  （单测从 `src/main.ts` 读源码钉死耦合）。
+- **copy 路径豁免**（原 warm unpack 豁免推广）：unpack 对缺失时看
+  **证据而非档位**——会话里有 `bootstrap short-circuit` 或
+  `bootstrap in-place-fix-enter`（win32 in-place 分支在 unpack 之前
+  return）即豁免；provisioning=true + in-place 的健康 win32 首启不会
+  误报。
+- **hang-only 模式**（`--hang-only`）：CI 机器没有在本机采过基线时，
+  回归层（基线×容差）无意义（构建机基线铁律：跨机器比较无意义），
+  只判挂死层（绝对秒数跨机器成立），其余行报
+  `no baseline for this machine`；从属归因照常。CI 首采基线（P3-2）
+  落地后换回全量判定。
+
+### 首对话端到端与各段之和的对账
+
+首对话的 8 个 api 段（run-enqueue / run-schedule / agent-build /
+skills-list / skills-import / model-dispatch / first-byte /
+recording-done）**不是**端到端窗口的划分，直接相加是错的：
+
+- `agent-build` 是最外层包裹，`skills-list` 与 `skills-import` 在它的
+  try 块内；
+- `first-byte` 与 `model-dispatch` 共用同一个 `streamStarted` 起点
+  （`first-byte ⊇ model-dispatch`）；
+- `recording-done` 落在 `first-byte` 之后的尾段里。
+
+所以"八段相加 = 端到端"在任何实现下都不成立，差额不是测量误差而是
+重复计数与未打点间隙的混合。`parse-perf-timeline.mjs` 的
+`firstChatAccounting()` 用**互不重叠的划分表**替代求和：
+
+| 划分项 | 类型 | 含义 |
+| --- | --- | --- |
+| `run-enqueue` | 段 | 入队（引用解析 + 设置冻结 + run 行） |
+| `idle:enqueue->schedule` | 间隙 | 调度器拾取排队 run 前的等待 |
+| `run-schedule` | 段 | 从拾取到进入 executeAgentRun |
+| `idle:schedule->build` | 间隙 | executeAgentRun 入口到 execute() |
+| `agent-build` | 段 | 上下文/插件/工具表/技能/桥/网关构建 |
+| `idle:build->first-byte` | 间隙 | 构建完成到首个上游 delta |
+| `first-byte` | 段 | TTFT 代理（首字节） |
+| `tail:first-byte->run-end` | 段 | 首字节之后：剩余轮次 + 收尾 + 终态 |
+
+这 8 项两两不重叠、合起来恰好覆盖 `run-enqueue enter → run 终态`，
+所以 `sumMs === windowMs`，`residualMs === 0`——这是"对得上"的
+**可检验形式**，由单测钉死（residual 非 0 即红）。嵌套的四段
+（skills-list / skills-import / model-dispatch / recording-done）单列
+为 `nested`，只展示不参与求和——它们正是"不能相加"的原因。
+
+窗口终点是一次性标记 `first-chat-run-end`（`sdPerfApiMark`），不是
+事件对的一半：run 行由 run 生命周期写一次、自己没有再发 enter，所以
+它只能配窗口起点 `run-enqueue enter`。run 未达终态时该标记不存在，
+窗口判 hang（带缺失事件名），绝不拿残缺和当总数。
+
+### 两层预算的数值出处
+
+`perf-budget.json` 的 hangMs（H1-H9）与 baselineMs（R1-R12）出自
+设计文档 §4a/§4b，基线采自 2026-11-24 签名 v0.4.0 包的真机三会话
+日志（首启 18.8s / 热启 8.5s & 8.2s 到 AGENT-READY）。热启基线是
+两会话均值；n=1~2 的项待 P3-2 发布跑补到 n≥5 冻结。
+
+`first-chat-e2e`（端到端窗口）另有一条预算行，同样是**设计值**：尚无
+真机端到端样本。它不取八段之和——八段嵌套不可加，而且任何一段重定
+预算都会让和自动漂移，与窗口脱节。
+
+## 预算维护（改 perf-budget.json 前必读）
+
+1. **hangMs 改动 = 走 PR + 带实测依据**。阈值不可放松到测不出
+   事故（pyc-budget 先例：单测里钉着 W25 事故实数）。
+2. **回归基线只在发布跑刷新**；PR 跑只读比对（防青蛙温水：
+   每次刷新都比上次慢一点）。刷新时更新 `updated` 字段并记 n。
+3. **加新组件**：在 `parse-perf-timeline.mjs` 的 `PAIRS` 表加事件
+   对（必须单域，或跨域但两行都带时间戳）→ 在 perf-budget.json
+   两档都加预算行 → 跑单测（`COMPONENT_NAMES` 交叉校验会抓漏配
+   对的死预算行）。
+4. **防呆测试已钉**：hang 线必须严格高于回归线；容差被锁在
+   1.2-2.0 区间；verdict 内存表与 json 必须一致（单一真源）。
+
+## 真机实测三件套（首对话到底花在哪）
+
+CI 用 mock 模型，测得的是**应用侧**耗时；真实用户装完机器，等他的是
+应用侧 + 模型往返。两个数不是一回事，这一节的三件套就是拆它们用的。
+
+```bash
+# ① 拿真实模型跑一次首对话（需要 scripts/model.config：BASE_URL / KEY / MODEL）
+bash scripts/perf-real-first-chat.sh
+#   输出 release/perf-real/<时间戳>/，含 shell.log / api.log / judge-shell.log /
+#   gate.log / model-summary.txt / first-chat-sse.log
+#
+#   model.config 是入库文件，三项密钥留空。填了就进 diff —— 真 key 请写
+#   同目录的 model.config.local（已 git-ignore，存在时优先于 model.config），
+#   或 --env <你的私密文件>。三项任一为空脚本会直接报缺哪一项，不会跑起来。
+
+# ② 拆首对话窗口，逐段列出，残差必须为 0
+node scripts/first-chat-timeline.mjs <judge-shell.log 或 shell.log>
+#   marker 口径：日志里有 event=sd-perf（api.log 真的写出来了）
+#   http  口径：没有 sd-perf 时退回访问日志 + model-sse-summary
+#   --mode auto（默认）自动选并声明用了哪个；--json 给机器读
+#   退出码 0=账对得上 / 1=账对不上或时钟倒挂 / 2=用法错或压根没对话
+
+# ③ 两台机器的账本对比（只比恒等式，不比绝对毫秒）
+node scripts/reconcile-report.mjs <参考日志> <用户日志>
+#   绝对毫秒差异是机器差异，不是缺陷；residual 0 是否双方都成立才是判定
+
+# ④ 人自己装完跑过之后：直接读他自己的日志，出报告
+node scripts/real-install-report.mjs
+#   自动探测 ~/Library/Application Support/{ScienceDiscovery,sd-shell}/logs/api.log
+#   与 ~/Library/Logs/{ScienceDiscovery,sd-shell}/shell.log（两个名字都探，取在长的）
+#   输出 release/real-install/<时间戳>/real_report.html + real.json
+#   --json 给机器读 / --no-html 只要终端 / --budget real|first|warm
+#   --history-root <dir> 指定历史树（默认 release/，读写都去这里）
+#   退出码 0=全部在判定线内 / 1=有项越线 / 2=找不到日志
+```
+
+**报告形态与自动化报告同构**：`历史趋势曲线` + `六指标卡片` 两段，各六张卡。
+趋势卡里画**两条线**——灰的是自动化历史（读 `release/perf-local/*/` 的四个
+JSON），蓝的是本机实测（读 `release/real-install/*/real.json`）；横轴是**时间**，
+不是 run 序号。两条链长度不同、没有共同序号，按序号画会把唯一一个实测点放到
+最老那个自动化点旁边，凭空造出一段两天的环比。
+
+**实测历史靠自己累积**：每跑一次就把六个值写进 `release/real-install/<时间戳>/real.json`，
+下一次跑读回来。所以第一次只有点，第二次才连成线。
+
+**测不出来的就记缺失，不拿别人的数顶上**：
+
+- ② 安装时长：真机安装是一次 Finder 拖拽，那一刻产品还没运行，没人给它计时。
+  自动化那行 `install-dit 28000ms` 是 `ditto` 拷进临时目录，不是同一件事，印在
+  实测列就是个谎。
+- ⑥ 卸载残留：macOS 上没有安装器式卸载（拖进废纸篓就是卸载），也没有注册表和
+  共享目录可扫。这里写「无需看护」，不是「0 残留，通过」——后者是在报一次没
+  发生过的测试。
+
+**①②③ 都是造一个世界再测，④ 是读已经发生的世界**：前三个脚本挂 DMG 到临时目录、
+铺全新 dataDir、用 curl 驱动对话——它们回答“这个 build 行不行”，回答得很好。
+但它们结构上答不了另一个问题：**用户那台机器上到底发生了什么**。真实安装有持久
+dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI 里挑模型，这些在临时世界里
+都不存在。而把临时世界的数字当成真实世界的，正是两条预算线一开始就标错的原因。`real-install-report.mjs` 不注入任何探针，只读产品自己写的两份日志。
+
+**为什么需要独立的 `real` 预算表**：`first`/`warm` 两档是 CI 用 mock（往返 3ms）
+标定的，其中两条对真实模型结构性失效——
+
+- `skills-import` 800ms：二次启动实测 1382ms → 2ms。它是一次性暂存成本，
+  持久化 dataDir 上只发生一次。每跑一次真机就报一次 REG，久了会盖住真回归。
+- `first-byte` 3000ms：这一段**包含模型首字延迟**。实测 3077ms 里 3017ms 是
+  模型 TTFT，应用侧约 60ms。mock 基线对真实 provider 不成立。
+
+所以 `perf-budget.json` 多了一档 `real`，只放两种场景下含义相同的组件
+（`skills-import` 取**冷启动**值 1400ms、`first-byte` 取 3500ms、`recording-done`、
+`first-chat-e2e` 取实测 7000ms），启动链仍走 `first`/`warm`。`first`/`warm`
+一个数都没动——CI 语义不变，44 项预算测试仍全绿。
+
+
+**两种口径为什么必须都支持**：`event=sd-perf` 由 api 的可操作日志写出，
+只有 API 端配置了日志器才有（CI 冒烟有）。打包版直接跑时 api.log 可能
+是空的，此时 marker 口径无米下锅——但这次运行并非不可测，访问日志
+（stack 的 stdout）永远在。只认 marker 口径，会把一次真实的 8 秒首对话
+读成“测不了”，或者退化成只报应用侧的那 3.4 秒。
+
+**模型占比是第三条轴**：marker 口径下它藏在 `first-byte` 段里，http 口径
+下它就是 dispatch→首字节。两种口径都把它**和窗口并排报**，绝不折进窗口
+——读者要的那句话是“8 秒里有 4.6 秒在等模型”，不是“应用侧 3.4 秒”。
+
+**dataDir 必须用 realpath**：macOS 上 `/var` 是 `/private/var` 的软链，
+`mktemp` 给的是前者、app 内部用后者。播种 `/var/...` 会让 venv 的相对
+软链解析成一跳之差，start-stack 直接失败；就算没失败，api 日志器写的是
+它自己那份 dataDir，播种错了就一条 `[api]` 行都收不到——一次看着健康的
+运行，sd-perf 标记全丢。`perf-real-first-chat.sh` 在播种前做 realpath。
+
+## 已知边界（诚实清单）
+
+- warmup 段只覆盖 `AGENT-READY → [warmup] 200`；模型 API 往返不
+  归 CI 看（首答全口径归真机实测，见设计 §1 分层）。
+- `adapter-spawn` 无 healthy 配对（缺口①，P2-1 补打点）。
+- warmup 只记 status 无 elapsed（缺口②，P2-2 补）——本门禁用墙钟
+  近似，两处打点补齐后换精确值。
+- 基线 n=1~2，单机单环境；跨机器比较无意义（构建机基线铁律）。
+- 时间戳继承误差：无时间戳裸行继承上一行时间戳，实测误差为
+  管道 flush 间隔（亚秒级），远低于秒级预算线。
+
+## 接线状态
+
+- **已就绪**（本 PR）：机制件 + CLI + 单测，纯函数零行为变化。
+- **本地一键**（本 PR）：`perf-local-metrics.sh` 把 CI 跑的门禁链原样搬到
+  本地（对现成 DMG，无需先构建），产 `perf_report.html` 单文件离线报告
+  （六指标卡片 + 证据日志）；真机全链验证过（本分支自出包，arm64 DMG，
+  六指标六项全部实测）；且首跑即在残留检查中抓到真实孤儿进程（app 侧
+  退出清理缺口，单独跟踪）。**macOS 侧已真机跑通全链；Windows 侧是结构
+  镜像，尚未在真机或 CI 上执行过**：`perf-local-metrics.sh` /
+  `perf-local-metrics-win.ps1` 同构，`perf-smoke-mac.sh` /
+  `perf-smoke-win.ps1` 同构，win 侧另有 `ps1-static-guard.mjs` 静态守卫
+  ——但静态守卫只证明脚本**结构**合规（无 `Get-Content -Raw` 裸匹配、无
+  未定义变量等），不证明 win smoke 的判定逻辑在真实 Windows 环境正确。
+  win smoke 从未在 CI 中跑过（`tier-policy.mjs` 的 `desktopProfiles` 不含
+  `pr`/`merge`），也没有真机运行日志。在拿到一份 win 真机全链日志之前，
+  不要把它当作已验证。
+  `perf-report-html.mjs` 也可单独对任一 `SD_PERF_JSON_DIR` 输出目录使用。
+- **已就绪**（本 PR 增补）：`--hang-only` 模式（CI 机器无本机基线时
+  只判挂死层）+ `perf-smoke-mac.sh` 冒烟脚本（出包后真启动 App：
+  **真实 home 三轨道**——wizard 状态备份/预种/恢复、日志字节偏移增量、
+  单实例锁预检（Electron 在 macOS 忽略 `$HOME`，隔离 HOME 设计已被
+  真机证伪，v2 起为三轨道设计）；等 AGENT-READY、温退出、交门禁判定；
+  超时/中途崩溃不放弃——把日志交给门禁判成 hang 才是冒烟的意义）。
+- **P3-1**（✅ 已接线并实证）：`build-mac.sh` step 6（`SD_PERF_SMOKE=1`
+  开启）+ `ci.yml` macos-desktop env/artifact；fork Package@macos 首跑
+  绿（ok 10/hang 0/exit 0）。两连击计数逻辑放 CI wrapper（P3-2 后）。
+- **P3-3**（可选）：Windows 侧 `package-sd-windows.sh` 同构对接。
+- **两连击的当前边界**（诚实清单）：trend 链只对**判定结果为
+  `regression`** 的行计数。CI 冒烟跑在 `--hang-only` 下（runner 无本机
+  基线，回归层无意义——构建机基线铁律），timing 指标只判挂死层，不产
+  regression 行，**不参与两连击**；尺寸门禁（`perf-size-gate`，不走
+  hang-only）的 regression 行才进链。runner 本机基线（P3-2）落地后，
+  换回全量判定，timing 的 regression 行才会进链。PR/README 承诺的
+  “同一回归两连击升 fail”在 timing 侧到时生效，当前只对 size 生效。

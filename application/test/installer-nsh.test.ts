@@ -1,0 +1,814 @@
+// Static assertions over build/installer.nsh and its coupled constants.
+//
+// Why these live here rather than in a real install run: every failure this
+// guards against is a CROSS-FILE COUPLING that drifts silently. makensis proves
+// the script compiles; it cannot prove that the install root the script writes
+// is the one assemble-backend.mjs budgeted MAX_PATH against, or that the root is
+// still disjoint from the data dir the wizard defaults to. Both of those have
+// already broken once (problems W15: a threshold back-derived from a stale
+// measurement; problems W16: two defaults that were the same literal, so
+// uninstalling deleted user data).
+//
+// The literals are read out of the source files, not restated here — an
+// assertion that repeats a constant cannot catch that constant changing.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { installRootCollision } from "../src/wizard-data-dir.ts";
+
+const winDesktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel: string): string => readFileSync(join(winDesktopDir, rel), "utf8");
+
+const installerNsh = read("build/installer.nsh");
+const assembleBackend = read("scripts/assemble-backend.mjs");
+const wizardDataDir = read("src/wizard-data-dir.ts");
+const builderYml = read("electron-builder.yml");
+
+/** A 20-char Windows username is the platform maximum, so this is the worst
+ * case every budget in these files is measured against (problems W6). */
+const USERNAME = "u".repeat(20);
+const LOCALAPPDATA = `C:\\Users\\${USERNAME}\\AppData\\Local`;
+
+/** The `%LOCALAPPDATA%\<name>` literal customInit falls back to. */
+function installRootName(): string {
+  const m = /StrCpy \$INSTDIR "\$LOCALAPPDATA\\([A-Za-z0-9_-]+)"/.exec(installerNsh);
+  assert.ok(m, "customInit's default-root StrCpy not found in installer.nsh");
+  return m![1];
+}
+
+/** The name defaultDataDir() joins onto LOCALAPPDATA. */
+function defaultDataDirName(): string {
+  const m = /join\(env\.LOCALAPPDATA, "([A-Za-z0-9_-]+)"\)/.exec(wizardDataDir);
+  assert.ok(m, "defaultDataDir's LOCALAPPDATA join not found in wizard-data-dir.ts");
+  return m![1];
+}
+
+/** `!define SD_INSTALL_ROOT_MAX <n>` from installer.nsh. */
+function installRootMax(): number {
+  const m = /!define SD_INSTALL_ROOT_MAX (\d+)/.exec(installerNsh);
+  assert.ok(m, "SD_INSTALL_ROOT_MAX not defined in installer.nsh");
+  return Number(m![1]);
+}
+
+/** The four registers of customInit's install-root decision, in source order:
+ * the InstallLocation read, its emptiness test, GetDParameter's outVar, and the
+ * test of THAT result. One variable threaded through four places — if any of the
+ * four is renamed on its own the chain silently breaks (see the test below). */
+function installRootRegisters(): { read: string; testRead: string; dparam: string; testDparam: string } {
+  // Built from parts rather than as a literal: the chain spans four source
+  // lines and the working tree is CRLF, and a regex literal cannot hold a
+  // newline. Each `\s*` already absorbs the line break (and the \r).
+  const m = new RegExp([
+    'ReadRegStr (\\$R?\\d+) SHCTX "\\$\\{INSTALL_REGISTRY_KEY\\}" "InstallLocation"\\s*',
+    '\\$\\{If\\} (\\$R?\\d+) == ""\\s*',
+    '!insertmacro GetDParameter (\\$R?\\d+)\\s*',
+    '\\$\\{If\\} (\\$R?\\d+) == ""',
+  ].join("")).exec(installerNsh);
+  assert.ok(m, "customInit's install-root decision chain not found in installer.nsh");
+  return { read: m![1], testRead: m![2], dparam: m![3], testDparam: m![4] };
+}
+
+/** `const DEFAULT_ROOT_LEN = <n>` from assemble-backend.mjs. */
+function assembleDefaultRootLen(): number {
+  const m = /const DEFAULT_ROOT_LEN = (\d+)/.exec(assembleBackend);
+  assert.ok(m, "DEFAULT_ROOT_LEN not found in assemble-backend.mjs");
+  return Number(m![1]);
+}
+
+// ---------------------------------------------------------------------------
+// problems W17: the registry key that carries InstallLocation.
+// ---------------------------------------------------------------------------
+
+test("installer.nsh reads InstallLocation from the key electron-builder WRITES", () => {
+  // app-builder-lib 26.15.3 writes InstallLocation exactly once, into
+  // ${INSTALL_REGISTRY_KEY} (templates/nsis/include/installer.nsh:104);
+  // ${UNINSTALL_REGISTRY_KEY} carries DisplayName / UninstallString /
+  // DisplayVersion and never InstallLocation. multiUser.nsh:26 reads the
+  // install key too, which is the tell that the earlier version of this file
+  // had it backwards.
+  const reads = [...installerNsh.matchAll(
+    /ReadRegStr (\$R?\d+) SHCTX "\$\{(\w+)\}" "?InstallLocation"?/g,
+  )].map((m) => ({ outVar: m[1], key: m[2] }));
+  assert.ok(reads.length >= 1, "expected customInit to read InstallLocation at all");
+  for (const { outVar, key } of reads) {
+    assert.equal(key, "INSTALL_REGISTRY_KEY",
+      `InstallLocation was read from \${${key}} — that key never carries it, so the read always yields ""`);
+    assert.ok(outVar !== "$R8" && outVar !== "$R9",
+      `${outVar} is clobbered by GetDParameter's own register restore`);
+  }
+});
+
+test("customInit's install-root chain threads ONE register through all four steps", () => {
+  // This is the coupling the test above cannot see on its own. The chain is:
+  //   ReadRegStr $R3 ... InstallLocation   →   ${If} $R3 == ""
+  //   !insertmacro GetDParameter $R3       →   ${If} $R3 == ""
+  // GetDParameter writes its outVar and only THEN pops its five saved registers
+  // back over it (multiUser.nsh:105-137), so $R8/$R9 as outVar are overwritten
+  // by their own cleanup — the /D= fallback would then always fire. The four
+  // registers must be identical, and none of them may be $R8/$R9.
+  const r = installRootRegisters();
+  assert.equal(r.testRead, r.read,
+    `the emptiness test reads ${r.testRead} but ReadRegStr wrote ${r.read} — `
+    + `the prior-install check would always take the fallback branch`);
+  assert.equal(r.dparam, r.read,
+    `GetDParameter writes ${r.dparam} but the ${r.read} emptiness test above it `
+    + `already branched — the two reads of the install root disagree`);
+  assert.equal(r.testDparam, r.dparam,
+    `the /D= emptiness test reads ${r.testDparam} but GetDParameter wrote ${r.dparam} — `
+    + `the default-root StrCpy would always fire, clobbering every /D= install`);
+  for (const [where, reg] of [["ReadRegStr", r.read], ["GetDParameter", r.dparam]] as const) {
+    assert.ok(reg !== "$R8" && reg !== "$R9",
+      `${where} uses ${reg}, which GetDParameter's own restore clobbers`);
+  }
+});
+
+test("installer.nsh never writes InstallLocation itself", () => {
+  // If it did, the read above would be proving its own assumption.
+  assert.equal(/WriteRegStr[^]*InstallLocation/.test(installerNsh), false);
+});
+
+// ---------------------------------------------------------------------------
+// problems W16: the install root must not overlap the data dir.
+// ---------------------------------------------------------------------------
+
+test("the default install root and the default data dir are different names", () => {
+  const root = installRootName();
+  const data = defaultDataDirName();
+  assert.notEqual(root, data,
+    "the two defaults must not be the same literal: the uninstall tail deletes "
+    + "$INSTDIR unconditionally, so a user who accepted the wizard default "
+    + "would lose envs/, secrets/ and every session (problems W16)");
+});
+
+test("the default install root does not collide with the default data dir", () => {
+  // Run the shipped gate over the two REAL defaults, so renaming either side
+  // into a parent/child of the other fails here.
+  const root = join(LOCALAPPDATA, installRootName());
+  const data = join(LOCALAPPDATA, defaultDataDirName());
+  const verdict = installRootCollision(data, root);
+  assert.equal(verdict.collides, false, `${data} vs ${root}: ${verdict.reason}`);
+});
+
+test("the default install root contains APP_FILENAME, so instFilesPre cannot re-expand it", () => {
+  // assistedInstaller.nsh:33-38 appends "\<APP_FILENAME>" whenever $INSTDIR does
+  // not already contain it. A short root name ("SD") would therefore be
+  // re-expanded to SD\ScienceDiscovery, and every budget below would be
+  // measuring the wrong string. APP_FILENAME is the productName for this app
+  // (oneClick:false → targetUtil.js:40-41 takes the productFilename branch).
+  const appFilename = /^productName:\s*(.+)$/m.exec(builderYml);
+  assert.ok(appFilename, "productName not found in electron-builder.yml");
+  const root = installRootName();
+  assert.ok(root.includes(appFilename![1].trim()),
+    `the install root "${root}" must contain APP_FILENAME "${appFilename![1].trim()}"`);
+});
+
+// ---------------------------------------------------------------------------
+// The MAX_PATH budget coupling (problems W6 / W15, lessons L46).
+// ---------------------------------------------------------------------------
+
+test("assemble-backend's DEFAULT_ROOT_LEN matches the install root installer.nsh actually uses", () => {
+  // maxRelRuntime is derived as MAX_PATH_USABLE - DEFAULT_ROOT_LEN - 1, so a
+  // too-small DEFAULT_ROOT_LEN reports headroom the payload does not have and
+  // the A5 gate passes a tree that breaches MAX_PATH — the same
+  // "threshold derived from a stale measurement" failure as problems W15, just
+  // in the unsafe direction.
+  const root = join(LOCALAPPDATA, installRootName());
+  assert.equal(assembleDefaultRootLen(), root.length,
+    `DEFAULT_ROOT_LEN is ${assembleDefaultRootLen()} but the real default root `
+    + `"${root}" is ${root.length} chars at a 20-char username (the Windows cap)`);
+});
+
+test("the default install root fits SD_INSTALL_ROOT_MAX with margin", () => {
+  const root = join(LOCALAPPDATA, installRootName());
+  const max = installRootMax();
+  assert.ok(root.length <= max,
+    `the default root is ${root.length} chars but SD_INSTALL_ROOT_MAX is ${max}`);
+  // The margin is what makes the guard meaningful rather than nominal: at 0 the
+  // default root would itself trip the warning dialog on every install.
+  assert.ok(max - root.length >= 2,
+    `only ${max - root.length} char(s) of headroom left under SD_INSTALL_ROOT_MAX`);
+});
+
+test("the budget chain in assemble-backend.mjs is arithmetically consistent", () => {
+  // Recompute from the source constants rather than trusting the comments'
+  // numbers: the comments have been wrong before (198/179 vs the real 195/176).
+  const num = (name: string): number => {
+    const m = new RegExp(`const ${name} = (\\d+)`).exec(assembleBackend);
+    assert.ok(m, `${name} not found in assemble-backend.mjs`);
+    return Number(m![1]);
+  };
+  const usable = num("MAX_PATH_USABLE");
+  const rootLen = num("DEFAULT_ROOT_LEN");
+  const margin = num("COMPILEALL_TEMP_MARGIN");
+  const expectRuntime = usable - rootLen - 1;
+  const expectBuild = expectRuntime - margin;
+  const actualRuntime = /const maxRelRuntime = MAX_PATH_USABLE - DEFAULT_ROOT_LEN - 1;.*?(\d+)/s.exec(assembleBackend);
+  const actualBuild = /const maxRelBuild = maxRelRuntime - COMPILEALL_TEMP_MARGIN;.*?(\d+)/s.exec(assembleBackend);
+  assert.ok(actualRuntime, "maxRelRuntime derivation not found");
+  assert.ok(actualBuild, "maxRelBuild derivation not found");
+  assert.equal(Number(actualRuntime![1]), expectRuntime,
+    `the maxRelRuntime comment says ${actualRuntime![1]}, arithmetic says ${expectRuntime}`);
+  assert.equal(Number(actualBuild![1]), expectBuild,
+    `the maxRelBuild comment says ${actualBuild![1]}, arithmetic says ${expectBuild}`);
+  // MAX_PATH is 260 INCLUDING the NUL, so the usable component length is 259
+  // unless LongPathsEnabled is set (problems W6 measured failures at ~265).
+  assert.equal(usable, 259);
+});
+
+// ---------------------------------------------------------------------------
+// The uninstall tail must resolve the same data dir the shell writes.
+// ---------------------------------------------------------------------------
+
+test("customUnInstall's data-dir fallback is defaultDataDir(), not the install root", () => {
+  // installer.nsh resolves $R5 for the "also delete user data" section and
+  // falls back to a literal when data-dir.txt is absent. That fallback must be
+  // the DATA dir: pointing it at the install root would make the optional
+  // section delete the program tree twice and leave real user data behind.
+  const m = /StrCpy \$R5 "\$LOCALAPPDATA\\([A-Za-z0-9_-]+)"/.exec(installerNsh);
+  assert.ok(m, "customUnInstall's data-dir fallback not found");
+  assert.equal(m![1], defaultDataDirName(),
+    `the uninstall fallback is "${m![1]}" but defaultDataDir() is "${defaultDataDirName()}"`);
+  assert.notEqual(m![1], installRootName(),
+    "the uninstall fallback must not be the install root");
+});
+
+test("the collision guard and the length guard share the final-root append rule", () => {
+  // Both guards run in customPageAfterChangeDir, where $INSTDIR still lacks the
+  // \${APP_FILENAME} that instFilesPre appends later. Each must replicate that
+  // append DECISION before measuring, or one systematically under-counts
+  // 1+16 chars. The decision is the same ${StrContains} test in both; how the
+  // compensation is applied differs and legitimately so — the length guard adds
+  // StrLen(APP_FILENAME)+1 to a number it is counting, the collision guard
+  // needs the resulting STRING to compare, so it concatenates.
+  const page = /!macro customPageAfterChangeDir([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(page, "customPageAfterChangeDir macro not found");
+  const body = page![1];
+  const containsChecks = body.split("${StrContains}").length - 1;
+  assert.ok(containsChecks >= 2,
+    `expected BOTH guards to test whether $INSTDIR already carries APP_FILENAME, `
+    + `found ${containsChecks} StrContains check(s)`);
+  assert.ok(body.includes('\\${APP_FILENAME}"'),
+    "the collision guard must build the final root string to compare against");
+  assert.ok(/IntOp \$0 \$0 \+ 1/.test(body) && /IntOp \$0 \$0 \+ \$1/.test(body),
+    "the length guard must count the appended backslash AND the product name");
+  // The collision guard must read the shell's mirror file so an UPGRADE is
+  // checked against the user's real data dir, not just the default.
+  assert.ok(body.includes("$APPDATA\\sd-shell\\data-dir.txt"),
+    "the collision guard must read data-dir.txt (the wizard's mirror) to cover upgrades");
+});
+
+test("both install-dir guards cancel with Quit, never Abort", () => {
+  // Both guards live in a custom page's CREATOR function, where Abort means
+  // "skip this page" — the wizard advances to InstFiles and installs into the
+  // root the user just declined, while the MessageBox and DetailPrint claim it
+  // returned to the directory page. That shipped as eb99ee2e and was caught by
+  // review (agent-ci-infra-bot F9), not by any test; this one exists so the
+  // regression cannot come back silently.
+  const page = /!macro customPageAfterChangeDir([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(page, "customPageAfterChangeDir macro not found");
+  const body = page![1];
+
+  // Comment lines are stripped first: the header explains why Abort is wrong, so
+  // the word appears in prose. Only an instruction-line Abort is a regression.
+  const code = body
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*;/.test(l))
+    .join("\n");
+  assert.ok(!/^\s*Abort\s*$/m.test(code),
+    "a guard declines with Abort, which in a custom page creator only skips the "
+    + "page and lets the install continue into the rejected directory — use Quit");
+
+  // Each of the two guards needs its own cancel: one MessageBox per guard, one
+  // Quit per guard, and the Quit must be the instruction right after the
+  // DetailPrint that logs the decline (IDYES jumps past it).
+  const declines = code.match(/^\s*Quit\s*$/gm) ?? [];
+  assert.equal(declines.length, 2,
+    `expected one Quit per guard (length + collision), found ${declines.length}`);
+  const msgBoxes = code.match(/MessageBox MB_YESNO/g) ?? [];
+  assert.equal(msgBoxes.length, 2,
+    `expected one MB_YESNO MessageBox per guard, found ${msgBoxes.length}`);
+
+  // The prompts must not promise behaviour the instruction does not implement:
+  // that mismatch is what made the broken version actively misleading.
+  for (const phrase of ["返回重选目录", "返回目录页", "returning to the directory page"]) {
+    assert.ok(!body.includes(phrase),
+      `the guard still says "${phrase}", but Quit cancels the install instead of `
+      + "going back — the text would mislead the user again");
+  }
+  assert.ok((body.match(/将取消本次安装/g) ?? []).length === 2,
+    "both MessageBoxes must tell the user that declining cancels this install");
+});
+
+test("every guard Quit sets a non-zero error level first", () => {
+  // A bare Quit in a custom page CREATOR exits 0. Measured, on this machine,
+  // with NSIS 3.0.4.1 from the electron-builder cache and a marker file proving
+  // Quit really took effect (the section never ran) rather than the installer
+  // having completed: see logs/f11/probe2.nsi and probe3.nsi.
+  //   .onInit, bare Quit                     -> 2
+  //   page creator, bare Quit                -> 0
+  //   page creator, SetErrorLevel 1 + Quit   -> 1
+  // Position within the wizard does not change it. So the two guards — which
+  // live in customPageAfterChangeDir — told any scripted caller "installed
+  // successfully" after installing nothing, the automation-facing twin of F9.
+  // The expected code is 1, matching the Cancel button; electron-builder's own
+  // quitSuccess macro (common.nsh:78-82) deliberately sets 0 on its SUCCESS
+  // path, which is why its `# avoid exit code 2` comment is about .onInit and
+  // not a counter-example here.
+  const page = /!macro customPageAfterChangeDir([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(page, "customPageAfterChangeDir macro not found");
+  const code = page![1]
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*;/.test(l));
+
+  const quitIndexes = code
+    .map((l, i) => (/^\s*Quit\s*$/.test(l) ? i : -1))
+    .filter((i) => i >= 0);
+  assert.equal(quitIndexes.length, 2,
+    `expected one Quit per guard, found ${quitIndexes.length}`);
+
+  for (const at of quitIndexes) {
+    // The instruction IMMEDIATELY before each Quit must be a SetErrorLevel with
+    // a non-zero value. Checking each token separately would pass on a file that
+    // has both somewhere but not together, which is exactly the coupling that
+    // matters: NSIS uses the error level set at the moment of Quit.
+    const prev = (code[at - 1] ?? "").trim();
+    const m = /^SetErrorLevel\s+(.+)$/.exec(prev);
+    assert.ok(m,
+      `the Quit at instruction ${at} is preceded by ${prev || "(nothing)"}, not a `
+      + "SetErrorLevel — a bare Quit exits 0 from a page creator, so a declined "
+      + "install reports success to its caller");
+    const value = m![1].replace(/^0[xX]/, "");
+    assert.ok(!/^0+$/.test(value),
+      `SetErrorLevel ${m![1]} before Quit would still report success; the Cancel `
+      + "button's code is 1");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// [W30] Install-time AV warm-up contract. The warm-up moves a measured
+// one-time Defender image scan (sd-services.exe +5.24s, sd-jw.exe +9.24s on
+// the same-machine A/B logs, 2026-11-27) out of first start and into the
+// install tail. These assertions pin the coupling the comment block relies
+// on; a drifted warm-up that silently stops warming is worse than none —
+// it costs install time AND the cold-start gap stays.
+test("W30 warm-up probes BOTH frozen exes with the exact payload paths", () => {
+  // The payload onedir shapes come from assemble-backend.mjs's PyInstaller
+  // --distpath layout (frozen/sd-jw/sd-jw/sd-jw.exe, TWO levels) and
+  // jiuwenswarm.mjs frozenJwExeCandidates' payload-deploy rel. If assemble
+  // ever moves them, both files change together — this catches the third.
+  assert.ok(installerNsh.includes('resources\\envs-template\\frozen\\sd-services\\sd-services\\sd-services.exe'),
+    "sd-services.exe probe path drifted from the payload onedir shape");
+  assert.ok(installerNsh.includes('resources\\backend\\jw\\frozen\\sd-jw\\sd-jw\\sd-jw.exe'),
+    "sd-jw.exe probe path drifted from the payload onedir shape");
+});
+
+test("W30 warm-up is best-effort: FileExists-gated, never judges the exit code", () => {
+  // The probes sit inside an ${If} ${FileExists}...${AndIf} ${FileExists}
+  // gate (venv-rail payloads no-op) — extract the customInstall macro and
+  // assert the gate wraps both probes.
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const gateIdx = body.indexOf("${FileExists}");
+  const probeIdx = body.indexOf("nsExec::ExecToLog");
+  // The W30 comment block inside the macro MENTIONS nsExec::ExecToLog, so a
+  // bare indexOf finds prose before code. Judge the executable lines only.
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const gateIdxCode = codeOnly.indexOf("${FileExists}");
+  const probeIdxCode = codeOnly.indexOf("nsExec::ExecToLog");
+  assert.ok(gateIdxCode >= 0 && gateIdxCode < probeIdxCode,
+    "warm-up probes must sit after the FileExists gate (a venv-rail payload "
+    + "with no frozen exes must skip the whole block); got gate="
+    + gateIdxCode + " probe=" + probeIdxCode);
+  // Usage probes legitimately exit 2; AV blocks/quarantines exit their own
+  // ways. The macro must LOG $R0, never branch on it — a judged exit code
+  // would turn a moved probe's death into a failed install.
+  assert.ok(!/\$\{If\} \$R0/.test(body),
+    "customInstall branches on the probe exit code — warm-up must be "
+    + "best-effort (log-only), a failed warm-up is not a failed install");
+  // Detachment is the W34-② contract: the 14th package's real install showed
+  // a 12s frozen tail (two serial nsExec waits, no UI feedback). Every
+  // warm-up probe line must go through cmd `start /b` — a probe that waits
+  // is the "installer babysits the probe" antipattern back.
+  const probeLines = codeOnly.match(/nsExec::ExecToLog[^\n]*/g) ?? [];
+  assert.ok(probeLines.length >= 3,
+    `expected at least 3 warm-up probe lines (sd-services/sd-jw/main-exe), found ${probeLines.length}`);
+  for (const line of probeLines) {
+    assert.ok(line.includes("cmd /c start /b"),
+      `warm-up probe is not detached: "${line.trim()}" — serial probes caused `
+      + "the 12s frozen install tail (W34-②)");
+  }
+});
+
+test("W30 warm-up logs to install-diagnostics.log through ONE handle", () => {
+  // Interleaving guard: NSIS FileOpen "a" on one file from two live handles
+  // risks torn lines in the diagnostic log. The macro must open $9 once and
+  // close it once, with every warm-up FileWrite going through $9.
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not moved");
+  const body = m![1];
+  const opens = (body.match(/FileOpen \$9/g) ?? []).length;
+  const closes = (body.match(/FileClose \$9/g) ?? []).length;
+  assert.equal(opens, 1, `expected exactly one FileOpen $9, found ${opens}`);
+  assert.equal(closes, 1, `expected exactly one FileClose $9, found ${closes}`);
+  assert.ok(!/FileOpen \$[0-8]/.test(body),
+    "customInstall opens a second log handle — two live handles on one file "
+    + "interleave partial lines");
+  const warmupWrites = (body.match(/FileWrite \$9 "[^"]*warmup/g) ?? []).length;
+  // W34-② backgrounded the probes: the log now records LAUNCHES, not
+  // exits — one line per probe (2 frozen + 1 main-exe with its fired-gate
+  // skip line) = 4 writes; [W35] probe 4 (api-tree file-cache warmup)
+  // adds a 5th; [W39] probe 5 (install-time frozen-verify, L3/L4) adds
+  // a 6th.
+  assert.equal(warmupWrites, 6,
+    `expected 6 warm-up log lines (bg-start ×3 + main-exe start/skip pair + api-files + frozen-verify), found ${warmupWrites}`);
+});
+
+// ---------------------------------------------------------------------------
+// [W35] api-tree file-cache warmup probe contract.
+//
+// The 15th package's cold-start bill still carries api spawn→listen ~4.2s:
+// the module graph is cheap warm (~0.9s) but its COLD read pays 24-27s of
+// file IO + Defender per-file scanning (W35-lab, 2026-11-30). One sequential
+// read pass over services\api\dist + node_modules collapses a following
+// cold import 29x (24.2s→0.85s on the r15 tree). The installer-side probe
+// must follow the established discipline: staged PS1, detached launch,
+// innermost redirection, fail-open, GetTime-stamped log line.
+test("W35 api-file warmup PS1 is staged and launched detached with a done-marker", () => {
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  // Stage the PS1 from build resources (same $PLUGINSDIR pattern as the
+  // sentinel - the file is a build input, not an extraction product).
+  const stageIdx = codeOnly.indexOf('File "${BUILD_RESOURCES_DIR}\\extra\\install_file_warmup.ps1"');
+  const launchIdx = codeOnly.indexOf("install_file_warmup.ps1");
+  assert.ok(stageIdx >= 0,
+    "customInstall must stage install_file_warmup.ps1 via File from ${BUILD_RESOURCES_DIR}");
+  // The launch must come after the staging.
+  assert.ok(launchIdx > stageIdx,
+    "the file-warmup launch must come after its File staging");
+  // [W35R1] The staging MUST land in $PLUGINSDIR: File copies to the CURRENT
+  // OutPath, so the File instruction needs the full three-line dance
+  // (SetOutPath "$PLUGINSDIR" → File → SetOutPath "$INSTDIR") or the PS1
+  // lands in the install dir mid-extraction while the launch line still
+  // points at $PLUGINSDIR — powershell -File then fails silently and the
+  // warmup never runs (17th-package field evidence: no warmup-done.txt,
+  // HEALTH-200 27.9s). Assert the dance AROUND the File instruction.
+  const setOutIdx = codeOnly.lastIndexOf('SetOutPath "$PLUGINSDIR"', stageIdx);
+  assert.ok(setOutIdx >= 0,
+    "the warmup File staging must be preceded by SetOutPath \"$PLUGINSDIR\" "
+    + "(the File instruction copies to the CURRENT OutPath — without the "
+    + "preamble the PS1 lands in the install dir and the launch from "
+    + "$PLUGINSDIR fails silently)");
+  const between = codeOnly.slice(setOutIdx + 'SetOutPath "$PLUGINSDIR"'.length, stageIdx);
+  assert.ok(!/SetOutPath\s+"\$[A-Z]/.test(between),
+    "nothing may change the OutPath between the SetOutPath \"$PLUGINSDIR\" "
+    + "and the warmup File instruction");
+  const after = codeOnly.slice(stageIdx);
+  const restoreIdx = after.indexOf('SetOutPath "$INSTDIR"');
+  assert.ok(restoreIdx >= 0 && restoreIdx < after.indexOf("nsExec::ExecToLog"),
+    "the OutPath must be restored to $INSTDIR after the warmup File staging "
+    + "and before the launch (keep the .nsi's later File instructions in the "
+    + "install dir as extraction expects)");
+  // The target dir argument is the payload's backend root.
+  assert.ok(codeOnly.includes('"$INSTDIR\\resources\\backend"'),
+    "the file-warmup probe must receive the payload backend root ($INSTDIR\\resources\\backend)");
+  // Detached: innermost-cmd double form (W34R discipline — a bare
+  // powershell layer would hold the nsExec pipe's write handle for the
+  // whole 48s+ warmup in interactive mode).
+  assert.ok(/nsExec::ExecToLog 'cmd \/c start \/b "" cmd \/c "powershell[^\n]*install_file_warmup[^\n]*< nul > nul 2>&1/.test(codeOnly),
+    "the file-warmup probe must launch through the innermost-cmd double form "
+    + "(powershell inside cmd /c with < nul > nul 2>&1) — a bare powershell "
+    + "layer holds the nsExec pipe for the whole warmup duration (W34R)");
+});
+
+test("W35 api-file warmup PS1 shape: whole-tree sequential read, fail-open, done-marker", () => {
+  const ps1 = read("build/extra/install_file_warmup.ps1");
+  assert.ok(ps1.includes("$ErrorActionPreference = \"SilentlyContinue\""),
+    "fail-open discipline: every failure path exits quietly, the warmup "
+    + "never blocks or fails an install");
+  assert.ok(ps1.includes('"services\\api\\dist"'),
+    "the warmup must cover services\\api\\dist (the api module graph)");
+  assert.ok(ps1.includes('"node_modules"'),
+    "the warmup must cover the backend node_modules tree (the import graph's dependency half)");
+  assert.ok(ps1.includes("[IO.File]::Open("),
+    "the warmup must actually READ file contents (open+read to the end) - "
+    + "enumerating alone does not populate the OS file cache or trigger the "
+    + "Defender scan");
+  assert.ok(ps1.includes("warmup-done.txt"),
+    "the done-marker (with duration) is what a support session or next "
+    + "install reads to know the warmup ran and how long it took");
+  // Arg contract: the target dir comes from $args[0] (installer passes
+  // $INSTDIR\resources\backend); an absent arg must exit 0, not walk a
+  // wrong default.
+  assert.ok(ps1.includes("$args[0]"),
+    "the target dir must come from the installer's argument, not a guessed default");
+});
+
+// ---------------------------------------------------------------------------
+// [W34] Install-time Defender prewarm sentinel contract.
+//
+// The sentinel moves the main exe's 27s Defender image scan (measured on the
+// 14th package's real-user first start, inside CreateProcess — before app
+// code runs) into the extraction window. Three coupling rules, each of which
+// the first implementation broke in the field:
+//   1. the PS1 must be STAGED before it is launched (launching from
+//      $INSTDIR\resources at .onInit points at a file extraction has not
+//      written yet);
+//   2. the dir marker must be writable from the directory page — the only
+//      NSIS hook that fires there is the NATIVE .onVerifyInstDir callback,
+//      not an electron-builder macro (26.15.3 has no onVerifyInstDir
+//      expansion point; a !macro of that name is dead code);
+//   3. the main-exe probe must not double-scan when the sentinel already
+//      fired (fired.txt gate in customInstall).
+test("W34 sentinel PS1 is staged to $PLUGINSDIR before launch, never from $INSTDIR", () => {
+  // Stage: customInit must `File` the PS1 from BUILD_RESOURCES_DIR into
+  // $PLUGINSDIR, then launch it FROM $PLUGINSDIR. The broken first version
+  // launched from $INSTDIR\resources — nonexistent at .onInit, so the
+  // sentinel never ran.
+  const init = /!macro customInit([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(init, "customInit macro not found");
+  const body = init![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const stageIdx = codeOnly.indexOf("File \"${BUILD_RESOURCES_DIR}\\extra\\install_prewarm_sentinel.ps1\"");
+  const launchIdx = codeOnly.indexOf("nsExec::ExecToLog 'cmd /c start /b \"\" powershell");
+  assert.ok(stageIdx >= 0,
+    "customInit must stage install_prewarm_sentinel.ps1 via File from ${BUILD_RESOURCES_DIR}");
+  assert.ok(launchIdx > stageIdx,
+    "the sentinel launch must come after the File staging (launching before "
+    + "staging points at a file that does not exist yet)");
+  assert.ok(codeOnly.includes("-File \"$PLUGINSDIR\\install_prewarm_sentinel.ps1\""),
+    "the sentinel must be launched from $PLUGINSDIR — $INSTDIR\\resources is an "
+    + "extraction product and does not exist at .onInit");
+});
+
+test("W34 dir marker comes from the NATIVE .onVerifyInstDir callback", () => {
+  // electron-builder 26.15.3 has NO !macro onVerifyInstDir expansion point
+  // (verified: templates/nsis/ greps clean). The first version wrote a
+  // !macro of that name — dead code, dir.txt never written. The native
+  // NSIS callback is the only hook that fires on directory-page changes.
+  assert.ok(!/^!macro onVerifyInstDir/m.test(installerNsh),
+    "a !macro onVerifyInstDir is dead code — electron-builder 26.15.3 never "
+    + "expands it (no expansion point in templates/nsis/); use the native "
+    + "NSIS `Function .onVerifyInstDir` callback instead");
+  const fn = /Function \.onVerifyInstDir([\s\S]*?)FunctionEnd/.exec(installerNsh);
+  assert.ok(fn, "the native .onVerifyInstDir callback is missing");
+  const code = fn![1]
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*;/.test(l))
+    .join("\n");
+  assert.ok(code.includes("sd-sentinel\\dir.txt"),
+    ".onVerifyInstDir must write the dir.txt marker under %TEMP%\\sd-sentinel");
+  // The marker carries the BARE $INSTDIR — the APP_FILENAME append decision
+  // (StrContains at instFilesPre) runs LATER than this callback, so a
+  // replication here would just be a guess the sentinel re-makes anyway;
+  // the sentinel PS1 probes BOTH candidate exe paths instead.
+  assert.ok(!/\$\{StrContains\}/.test(code),
+    ".onVerifyInstDir must NOT re-run the instFilesPre append logic — it runs "
+    + "later than this callback; the sentinel resolves both candidates itself");
+  assert.ok(/FileWrite \$9 "\$INSTDIR"/.test(code),
+    "the marker must carry the bare $INSTDIR for the sentinel's dual-candidate probe");
+});
+
+test("W34 customInstall main-exe probe defers to the sentinel's fired marker", () => {
+  // The sentinel fires the main-exe probe during extraction; customInstall's
+  // tail probe is the fail-open FALLBACK. Without the fired.txt gate the
+  // tail would re-scan the same 195MB image — a second 27s Defender scan
+  // hidden in the install tail (exactly the W34-② antipattern).
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  assert.ok(body.includes('IfFileExists "$TEMP\\sd-sentinel\\fired.txt"'),
+    "customInstall must gate the main-exe probe on the sentinel's fired marker");
+  assert.ok(/ELECTRON_RUN_AS_NODE=1/.test(body),
+    "the main-exe probe must run in ELECTRON_RUN_AS_NODE mode (no app code, "
+    + "no single-instance lock, exits on stdin EOF)");
+  assert.ok(/< nul/.test(body),
+    "the main-exe probe must redirect stdin from NUL so the Node process "
+    + "exits immediately after the scan (REPL gets EOF)");
+});
+
+test("W34 sentinel PS1 exists in build/extra and carries the probe contract", () => {
+  // The PS1 is staged from ${BUILD_RESOURCES_DIR}\extra — if it moves or
+  // loses its core moves (dual-candidate poll, exclusive-read readiness,
+  // fired marker, detached probe), the sentinel silently no-ops. Static
+  // shape assertions, same discipline as the nsh ones.
+  const ps1 = read("build/extra/install_prewarm_sentinel.ps1");
+  assert.ok(ps1.includes("sd-sentinel"),
+    "the sentinel must key on the %TEMP%\\sd-sentinel marker directory");
+  assert.ok(ps1.includes('"dir.txt"'),
+    "the sentinel must read the .onVerifyInstDir dir marker");
+  assert.ok((ps1.match(/Join-Path \$dir/g) ?? []).length >= 2,
+    "the sentinel must probe BOTH exe landing spots (bare $INSTDIR and the "
+    + "instFilesPre-appended subdirectory) — the dir marker carries the bare "
+    + "path and the append decision runs later than the marker write");
+  assert.ok(ps1.includes('[IO.File]::Open($candidate, "Open", "Read", "None")'),
+    "the exclusive-read probe is what detects the exe is fully written (the "
+    + "writer's open handle blocks a Read-sharing-mode-None open)");
+  assert.ok(ps1.includes("-gt 100MB"),
+    "the size gate keeps a torn/placeholder file from being executed");
+  assert.ok(ps1.includes('"fired.txt"'),
+    "the fired marker is what lets customInstall skip a re-scan");
+  assert.ok(ps1.includes("ELECTRON_RUN_AS_NODE=1"),
+    "the probe must run the main exe in Node mode — zero app side effects");
+  assert.ok(ps1.includes("< nul"),
+    "stdin EOF from NUL makes the Node process self-exit after the scan");
+  assert.ok(ps1.includes("$ErrorActionPreference = \"SilentlyContinue\""),
+    "fail-open discipline: every failure path exits quietly, the sentinel "
+    + "never blocks or fails an install");
+});
+
+// ---------------------------------------------------------------------------
+// [W34R] Interactive-install tail-freeze fix contract.
+//
+// The 15th package's field report ("install tail frozen tens of seconds")
+// exposed two defects the silent-install acceptance could not see:
+//   1. PIPE-HANDLE INHERITANCE: nsExec::ExecToLog reads its output pipe to
+//      EOF in interactive mode; a `start /b` grandchild inherits the pipe's
+//      WRITE handle, so a "detached" probe held the pipe open for its whole
+//      lifetime (X6 experiment: form A held 56s, form B 23s — vs 1.4s with
+//      the redirection on the INNERMOST cmd). /S silent installs return
+//      fast (no UI message pump), which is why the 15th package's SILENT
+//      acceptance read as "zero hang" while the real interactive install
+//      froze ~50s at the tail. THE FIX: every probe line redirects
+//      stdin/stdout/stderr at the INNERMOST cmd layer, so nothing
+//      downstream ever touches the nsExec pipe.
+//   2. FIRST-SEEN-WINS SENTINEL LOCK-ON: .onVerifyInstDir fires first with
+//      the DEFAULT directory (the 15th package's dir.txt existed at 9:09:55,
+//      before the user had even seen the page) and rewrites it when the user
+//      picks a real one (9:10:02). The sentinel's old two-phase design read
+//      the marker ONCE and locked on — staring at the default path's
+//      nonexistent exe for its whole 180s window. THE FIX: the dir wait is
+//      folded into the probe loop and re-reads the marker every tick
+//      (latest-wins). customInit additionally sweeps stale markers from a
+//      PREVIOUS install before launching the sentinel.
+test("W34R warm-up probes detach at the INNERMOST cmd (no pipe-handle inheritance)", () => {
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const probeLines = codeOnly.match(/nsExec::ExecToLog[^\n]*/g) ?? [];
+  assert.ok(probeLines.length >= 3,
+    `expected at least 3 warm-up probe lines, found ${probeLines.length}`);
+  for (const line of probeLines) {
+    // The fixed form: outer cmd `start /b` + INNERMOST `cmd /c "... < nul > nul 2>&1"`
+    assert.ok(line.includes("cmd /c start /b \"\" cmd /c "),
+      `warm-up probe is not double-cmd detached: "${line.trim()}" — a single `
+      + "cmd layer leaves the probe inheriting the nsExec pipe (W34R form-A bug)");
+    assert.ok(/< nul > nul 2>&1/.test(line),
+      `warm-up probe lacks INNERMOST redirection: "${line.trim()}" — without `
+      + "< nul > nul 2>&1 on the inner cmd the start /b grandchild inherits the "
+      + "nsExec output pipe's write handle and the interactive install's tail "
+      + "freezes until the probe dies (15th package: ~50s)");
+  }
+});
+
+test("W34R each warm-up log line re-stamps GetTime (no stale register reuse)", () => {
+  // The 15th package's install-diagnostics.log printed three probe lines all
+  // stamped "9:10:53" while the file's mtime said 9:11:43 — one GetTime call
+  // served all three writes and the 50s Pop block hid between the stamps.
+  // Every warmup FileWrite must be PRECEDED by its own GetTime.
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const lines = codeOnly.split("\n");
+  let stampCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (/FileWrite \$9 "\[\$3-\$2-\$1 \$5:\$6:\$7\] warmup/.test(lines[i])) {
+      // look back for a GetTime between the previous warmup write and this one
+      let j = i - 1;
+      let found = false;
+      while (j >= 0 && !/FileWrite \$9/.test(lines[j])) {
+        if (/\$\{GetTime\}/.test(lines[j])) { found = true; break; }
+        j--;
+      }
+      if (!found) {
+        assert.fail(`warmup write at line ${i} has no preceding GetTime: "${lines[i].trim()}"`);
+      }
+      stampCount++;
+    }
+  }
+  assert.ok(stampCount >= 3,
+    `expected at least 3 timestamped warmup writes, found ${stampCount}`);
+});
+
+test("W34R customInit sweeps stale sentinel markers before launching the sentinel", () => {
+  // A previous install's dir.txt/fired.txt survive in %TEMP%\sd-sentinel.
+  // A stale dir.txt sentry-locks the sentinel onto the PREVIOUS install's
+  // directory before .onVerifyInstDir rewrites it; a stale fired.txt makes
+  // customInstall skip the main-exe probe on a fresh install that never
+  // got warmed. Both must be deleted before the sentinel launches.
+  const init = /!macro customInit([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(init, "customInit macro not found");
+  const body = init![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const dirDel = codeOnly.indexOf('Delete "$TEMP\\sd-sentinel\\dir.txt"');
+  const firedDel = codeOnly.indexOf('Delete "$TEMP\\sd-sentinel\\fired.txt"');
+  const launch = codeOnly.indexOf("nsExec::ExecToLog 'cmd /c start /b \"\" powershell");
+  assert.ok(dirDel >= 0 && firedDel >= 0,
+    "customInit must Delete both stale sd-sentinel markers (dir.txt + fired.txt)");
+  assert.ok(launch > dirDel && launch > firedDel,
+    "the stale-marker sweep must precede the sentinel launch — markers left "
+    + "behind sentry-lock the sentinel or falsely suppress the tail probe");
+});
+
+test("W34R sentinel re-reads the dir marker every tick (latest-wins, no lock-on)", () => {
+  // The sentinel's dir wait is folded INTO the probe loop: every 500ms tick
+  // re-reads dir.txt, so a user who changes the directory AFTER the page's
+  // first paint redirects the sentinel to the real target. The old
+  // two-phase design locked onto the first non-empty content (the DEFAULT
+  // path — .onVerifyInstDir fires on first paint) and stared at a
+  // nonexistent exe for the whole window.
+  const ps1 = read("build/extra/install_prewarm_sentinel.ps1");
+  const probeLoop = /while \(\[DateTime\]::UtcNow -lt \$deadline\) \{([\s\S]*?)\n\}/.exec(ps1);
+  assert.ok(probeLoop,
+    "the sentinel's single probe loop was not found — the dir wait and the exe "
+    + "probe must be ONE loop (latest-wins)");
+  const loopBody = probeLoop![1];
+  assert.ok(/Get-Content -LiteralPath \$dirMarker -Raw/.test(loopBody),
+    "the probe loop must re-read dir.txt on every tick — a one-shot read "
+    + "locks onto the directory page's FIRST value (the default path) and "
+    + "the sentinel dies staring at a nonexistent exe (15th package fired.txt "
+    + "mystery)");
+  assert.ok(/Join-Path \$dir/g.test(loopBody) && (loopBody.match(/Join-Path \$dir/g) ?? []).length >= 2,
+    "the in-loop probe must still cover BOTH exe landing spots");
+  assert.ok(ps1.includes("AddSeconds(240)"),
+    "the fused loop's window is 240s (was 60s dir wait + 180s probe, but "
+    + "in-sequence they double-counted the navigation delay)");
+  // Single loop, not two: the old shape had two while-loops.
+  const whileCount = (ps1.match(/while \(\[DateTime\]::UtcNow/g) ?? []).length;
+  assert.equal(whileCount, 1,
+    `expected exactly ONE while loop (the fused latest-wins loop), found ${whileCount}`);
+});
+
+// ---------------------------------------------------------------------------
+// [W39-L3/L4] install-time frozen-verify probe (probe 5) contract.
+//
+// The stamp the shell's first launch trusts must be evidence about the
+// INSTALL tree, so the pass runs at install time: the packaged exe in
+// ELECTRON_RUN_AS_NODE mode executes frozen-verify-probe.cjs (a plain
+// file OUTSIDE the asar — entry-script loading through Electron's asar
+// shim is version-fragile) against the just-extracted tree and writes
+// <resources>\.frozen-verified. The probe family discipline applies
+// unchanged: detached, innermost redirection, fail-open, exit codes
+// are diagnostics only. Its inflight marker is the L4 completion gate
+// signal (bootstrapPackaged's bounded wait, W39-5).
+test("W39 probe 5: install-time frozen-verify launches detached with RUN_AS_NODE against the install tree", () => {
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  // Gated on BOTH the probe bundle and the manifest: a payload without
+  // either is not a frozen install (venv rail / partial install) and
+  // must not run the probe.
+  const probeGate = codeOnly.indexOf("${If} ${FileExists} \"$INSTDIR\\resources\\frozen-verify-probe.cjs\"");
+  assert.ok(probeGate >= 0, "probe 5 must be FileExists-gated on frozen-verify-probe.cjs");
+  const manifestGate = codeOnly.indexOf("${AndIf} ${FileExists} \"$INSTDIR\\resources\\frozen-manifest.json\"");
+  assert.ok(manifestGate > probeGate, "probe 5 must ALSO be gated on frozen-manifest.json (a probe without a manifest verifies nothing)");
+  // Locate probe 5's own launch line (NOT the W34 main-exe probe, which also
+  // sets ELECTRON_RUN_AS_NODE=1 earlier in the macro).
+  const line = codeOnly.split("\n").find(l =>
+    l.includes("ELECTRON_RUN_AS_NODE=1") && l.includes("frozen-verify-probe.cjs"));
+  assert.ok(line, "probe 5 launch line not found");
+  assert.ok(line!.indexOf("ELECTRON_RUN_AS_NODE=1") > 0
+    && codeOnly.indexOf(line!) > manifestGate,
+    "probe 5 must launch AFTER its gates, in RUN_AS_NODE mode");
+  assert.ok(line!.includes("cmd /c start /b"),
+    "probe 5 must be detached (cmd start /b) — a serial probe babysits the installer (W34-②)");
+  assert.ok(line!.includes("< nul > nul 2>&1"),
+    "probe 5 must use the innermost NUL redirection (W34R: an inherited pipe handle re-freezes the install tail)");
+  assert.ok(line!.includes("frozen-verify-probe.cjs") && line!.includes("$INSTDIR\\resources"),
+    "probe 5 must run the probe bundle against the install resources root");
+});
+
+test("W39 probe 5: the probe bundle ships as a PLAIN file next to the asar (electron-builder extraResources)", () => {
+  const yml = read("electron-builder.yml");
+  // The probe must NOT ride inside the asar: entry-script loading through
+  // Electron's asar fs shim in RUN_AS_NODE mode is version-fragile, and a
+  // probe that fails to load silently wastes the whole L3 install-window
+  // win. extraResources "from: dist/frozen-verify-probe.cjs" lands it at
+  // $INSTDIR\resources\frozen-verify-probe.cjs where the installer's
+  // FileExists gate and the launch line both point.
+  assert.ok(/from:\s*dist\/frozen-verify-probe\.cjs/.test(yml),
+    "electron-builder.yml must ship frozen-verify-probe.cjs via extraResources (plain file, not asar)");
+  assert.ok(!/"asarUnpack"/.test(yml) || /asarUnpack:\s*\[\s*\]/.test(yml),
+    "the probe must not be asarUnpacked — a plain extraResources file is the stable contract");
+});
+
+test("W39 probe 5: inflight marker semantics are pinned in the probe source", () => {
+  const probeSrc = read("src/frozen-verify-probe.ts");
+  // The L4 gate reads this marker: written before the pass starts, removed
+  // in the finally block, so "marker present && stamp absent" means "a
+  // verify is running RIGHT NOW" and the shell parks briefly instead of
+  // double-verifying.
+  assert.ok(probeSrc.includes("const inflightPath = `${stampPath}.inflight`;"),
+    "the probe must derive the inflight marker from the stamp path");
+  assert.ok(/writeFileSync\(inflightPath/.test(probeSrc),
+    "the probe must write the inflight marker before the pass starts");
+  assert.ok(/rmSync\(inflightPath, \{ force: true \}\)/.test(probeSrc),
+    "the probe must remove the inflight marker in its finally block (a leaked marker parks the L4 gate for its bounded wait only — fail-open, but the marker must not leak on success)");
+});
