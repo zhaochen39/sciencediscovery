@@ -23,7 +23,7 @@ for (const id of ["LR-08", "LR-12"]) {
  * CostSideEffects: Temporary project/model removed in finally; LR-08 can take several minutes, run serially.
  */
 test(`${id} ${id === "LR-08" ? "actual Swarm compression retains recoverable evidence" : "single-line output supports bounded search, character ranges and duplicate-read advice"}`,
-  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
+  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64", "@arch:arm64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
   expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm with platform tools").toBe(false);
   expect(id === "LR-08" && process.env.E2E_SWARM_COMPACTION !== "1", "BLOCKED: requires isolated Swarm context-engine configuration; do not alter a live research instance").toBe(false);
   test.setTimeout(id === "LR-08" ? 600_000 : 180_000);

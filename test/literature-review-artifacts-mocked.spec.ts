@@ -25,7 +25,7 @@ for (const id of ["LR-13", "LR-15"]) {
  * CostSideEffects: Temporary model/project/artifacts removed in finally; no paid calls.
  */
 test(`${id} ${id === "LR-13" ? "child file names and report versions remain isolated" : "report survives reload with identical content and version"}`,
-  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
+  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64", "@arch:arm64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
   expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires isolated Swarm stack with platform task delegation").toBe(false);
   test.setTimeout(180_000);
   journey.scenario({ goal: "Read real persisted research outputs instead of trusting scripted final claims", preconditions: ["Swarm stack", "local sandbox"] });

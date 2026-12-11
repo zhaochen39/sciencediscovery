@@ -53,7 +53,7 @@ for (const scenario of ["LR-09", "LR-10", "LR-11-html", "LR-11-broken", "LR-11-f
  * Credentials: E2E_API_TOKEN; local model token only.
  * CostSideEffects: Temporary project/model/downloads removed in finally; no paid calls.
  */
-test(`${scenario} offline literature source contract`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:literature"] }, async ({ page, journey }, info) => {
+test(`${scenario} offline literature source contract`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64", "@arch:arm64","@model:mock","@sandbox:bubblewrap","@fixture:literature"] }, async ({ page, journey }, info) => {
   expect(process.env.E2E_SWARM_TASK !== "1" || process.env.E2E_LITERATURE_FIXTURE !== "1", "BLOCKED: requires dedicated offline literature API fixture and Swarm").toBe(false);
   test.setTimeout(180_000);
   journey.scenario({ goal: scenario, preconditions: ["offline source transport", "actual PDF parser", "actual Swarm"] });

@@ -377,7 +377,9 @@ export async function main(args=process.argv.slice(2)) {
   // selector is then evaluated on that concrete instance.
   const targets=dimensions.length
     ?(requestedOs??[profile.targets[0].os]).flatMap(os=>(requestedArch??[profile.targets[0].arch]).map(arch=>({os,arch})))
-    :profile.targets.map(t=>targetArch?{...t,arch:targetArch}:t);
+    :targetArch ? profile.targets.filter(t => t.arch === targetArch).map(t => ({ ...t }))
+      : [profile.targets[0]];
+  if (!targets.length) throw new Error(`Profile ${profileName} has no ${targetArch} target`);
   let plan=createPlan(catalog,{revision,selector:selector||'',targets,execution,...(dimensions.length?{}:{profile:profileName})});
   if (slice === 'st' && !dimensions.length && ['pr', 'merge'].includes(profileName) && process.env.CI_ST_PATHS) {
     const paths = JSON.parse(process.env.CI_ST_PATHS);
