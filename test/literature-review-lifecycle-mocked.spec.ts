@@ -34,7 +34,7 @@ const lastUserText = (messages: Array<{ role?: string; content?: unknown }>) =>
  * Credentials: E2E_API_TOKEN; no provider credentials.
  * CostSideEffects: Temporary local project and session, removed after the test.
  */
-test("LR-16 upstream 503 cancellation leaves the same session and shared MCP usable", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
+test("LR-16 upstream 503 cancellation leaves the same session and shared MCP usable", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64", "@arch:arm64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
   expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm task stack").toBe(false);
   test.setTimeout(180_000);
   journey.scenario({ goal: "Recover from upstream failure without restarting services", preconditions: ["Swarm task stack", "local model"] });
@@ -106,7 +106,7 @@ for (const { id, reverseDispatch } of cases.flatMap(id =>
  * Credentials: E2E_API_TOKEN; fixture model token only.
  * CostSideEffects: Temporary project and model; global concurrency quota restored in finally. No paid requests.
  */
-test(`${id} ${reverseDispatch ? "reversed dispatch: " : ""}${names[id]}`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
+test(`${id} ${reverseDispatch ? "reversed dispatch: " : ""}${names[id]}`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64", "@arch:arm64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
   expect(process.env.E2E_SWARM_TASK !== "1" || process.env.E2E_SWARM_EXCLUSIVE !== "1",
     "BLOCKED: needs an exclusive Swarm test stack; this case temporarily changes global quota settings").toBe(false);
   test.setTimeout(180_000);

@@ -31,7 +31,7 @@ import { researchModel } from "./helpers/research-model.ts";
  * Credentials: E2E_API_TOKEN; local model fixture token only.
  * CostSideEffects: Temporary MCP server, Specialist, model and project; cleaned up in finally.
  */
-test("Custom Specialist receives dedicated MCP and returns results through Swarm", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, testInfo) => {
+test("Custom Specialist receives dedicated MCP and returns results through Swarm", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64", "@arch:arm64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, testInfo) => {
   expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm with platform task delegation").toBe(false);
   test.setTimeout(240_000);
   const headers = authorizationHeader();

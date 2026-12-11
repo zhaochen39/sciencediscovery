@@ -15,7 +15,7 @@ import { prepareRealE2EResults } from './prepare-real-e2e-results.mjs';
 import { caseExecutionSummary, compactTokens, executionMeasurements, renderCaseExecution } from './case-execution.mjs';
 import { caseIdentity, collectCaseMeasurements, sessionUsageTokens } from '../test/helpers/case-measurements.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const privateText = 'PRIVATE_FIXTURE-secret-and-model-answer';
 const catalog = [
@@ -24,7 +24,7 @@ const catalog = [
   ['BiomniBench-da-1-3', 'biomnibench-da-swarm'], ['basic API journey', 'basic-real'],
 ].map(([name, file]) => ({ id: `playwright:test/${file}.spec.ts::${encodeURIComponent(name + ' journey')}`,
   source: `test/${file}.spec.ts`, sourceHash: 'a'.repeat(64), runner: 'playwright',
-  tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l4'] }));
+  tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'arch:arm64', 'tier:l4'] }));
 function planFor(profile) {
   const plan = createPlan(catalog, { revision: 'candidate', profile, targets: [{ os: 'linux', arch: 'amd64' }],
     execution: { backend: 'jiuwenswarm', model: 'generator', judge: 'judge' } });
@@ -272,7 +272,7 @@ test('case-metrics.json identifies one plan entry; a second metrics document for
   const source = 'test/journey-basic-real-api.spec.ts', file = 'journey-basic-real-api.spec.ts';
   const titles = ['L3-response: Short response and stream completion', 'L3-tool: A real command result reaches the final answer', 'L3-cancel: Cancel a live run and continue the session'];
   const basic = titles.map(title => ({ id: `playwright:${source}::real/${file}/${encodeURIComponent(title)}`, source, sourceHash: 'b'.repeat(64),
-    runner: 'playwright', tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l3'] }));
+    runner: 'playwright', tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'arch:arm64', 'tier:l3'] }));
   const full = createPlan([...basic, catalog[0]], { revision: 'candidate', profile: 'daily', targets: [{ os: 'linux', arch: 'amd64' }],
     execution: { backend: 'jiuwenswarm', model: 'generator', judge: 'judge' } });
   const plan = subplan(full, full.entries);

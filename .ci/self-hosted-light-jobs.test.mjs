@@ -8,7 +8,7 @@ import { runInNewContext } from 'node:vm';
 import { createTest } from '../test/support/tagged/compat.mjs';
 import { route } from './tier-policy.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
@@ -68,7 +68,7 @@ function evalExpression(expression, { event = 'pull_request', flag, policyFailed
     selfHostedMergeQueue: flag === 'true',
   });
   return runInNewContext(expression, {
-    github: { event_name: event },
+    github: { event_name: event, event: { pull_request: { author_association: 'CONTRIBUTOR' } } },
     vars: flag === undefined ? {} : { CI_SELF_HOSTED_MERGE_QUEUE: flag },
     needs: {
       policy: {
@@ -79,6 +79,7 @@ function evalExpression(expression, { event = 'pull_request', flag, policyFailed
         },
       },
     },
+    contains: (items, value) => items.includes(value),
     fromJSON: JSON.parse,
   }, { timeout: 100 });
 }
@@ -95,7 +96,7 @@ test('lightweight merge-queue jobs route to dedicated light slots only when merg
     }
 
     const routed = evalExpression(expr, { event: 'merge_group', flag: 'true' });
-    assert.deepEqual(routed, [...LIGHT_RUNNER], `${key} merge_group + true`);
+    assert.deepEqual(routed, key === 'ci.yml:policy' ? LIGHT_RUNNER.filter(label => label !== 'X64') : [...LIGHT_RUNNER], `${key} merge_group + true`);
     assert.ok(routed.includes('sciencediscovery-light'), `${key} targets sciencediscovery-light`);
     assert.ok(!routed.includes('sciencediscovery'), `${key} must not target the heavy sciencediscovery pool`);
 
