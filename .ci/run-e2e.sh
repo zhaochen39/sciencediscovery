@@ -436,8 +436,13 @@ if [[ -n "${CI_E2E_REPEAT_EACH:-}" ]]; then
 fi
 if [[ -n "${CI_E2E_SPEC:-}" ]]; then playwright_args+=("$CI_E2E_SPEC"); fi
 if [[ -n "${CI_E2E_GREP:-}" ]]; then playwright_args+=(--grep "$CI_E2E_GREP"); fi
-npm --prefix .e2e run "test:$group" -- "${playwright_args[@]}" 2>&1 | tee -a "$test_log"
-journeys_status=${PIPESTATUS[0]}
+if [[ "${CI_DESKTOP_STACK:-0}" == 1 ]]; then
+  node .ci/run-desktop-e2e.mjs stack 2>&1 | tee -a "$test_log"
+  journeys_status=${PIPESTATUS[0]}
+else
+  npm --prefix .e2e run "test:$group" -- "${playwright_args[@]}" 2>&1 | tee -a "$test_log"
+  journeys_status=${PIPESTATUS[0]}
+fi
 
 # What only the JiuwenSwarm backend does, checked against the same stack: the
 # approvals JiuwenSwarm's permission engine asks and the user answers, the host

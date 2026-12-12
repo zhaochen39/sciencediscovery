@@ -28,13 +28,13 @@ test('PR inputs cannot enable real calls; every merge_group gets L3',()=>{
     assert.equal(route('pull_request',input).mocked,true);
     assert.equal(route('pull_request',input).web_ui_st_specs,'all');
     assert.equal(route('pull_request',input).real,false);
-    assert.equal(route('pull_request',input).windows_desktop,false);
+    assert.equal(route('pull_request',input).windows_desktop,true);
     assert.equal(route('pull_request',input).macos_desktop,false);
     assert.equal(route('merge_group',input).profile,'merge');
     assert.equal(route('merge_group',input).distribution,false);
     assert.equal(route('merge_group',input).mocked,true);
     assert.equal(route('merge_group',input).real,true);
-    assert.equal(route('merge_group',input).windows_desktop,false);
+    assert.equal(route('merge_group',input).windows_desktop,true);
     assert.equal(route('merge_group',input).macos_desktop,false);
   }
   assert.equal(route('workflow_dispatch','daily').windows_desktop,true);
@@ -53,8 +53,8 @@ test('PR inputs cannot enable real calls; every merge_group gets L3',()=>{
 });
 
 test('aggregate gate rejects failed, missing, skipped and cancelled required jobs',()=>{
-  const needs=Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
-  for(const n of ['real-scheduled','st-real','binary','docker','windows-desktop','macos-desktop']) needs[n]={result:'skipped'};
+  const needs=Object.fromEntries(['desktop-stack','windows-l5','policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+  for(const n of ['real-scheduled','st-real','windows-l5','docker','macos-desktop']) needs[n]={result:'skipped'};
   assert.deepEqual(gate('merge',needs),[]);
   for(const value of ['failure','cancelled','skipped',undefined]) {
     assert.notEqual(gate('merge',{...needs,'real-merge':{result:value}}).length,0);
@@ -62,20 +62,20 @@ test('aggregate gate rejects failed, missing, skipped and cancelled required job
   for(const n of ['real-merge','real-scheduled','e2e-plan','e2e','desktop-mocked']) needs[n]={result:'skipped'};
   needs.policy.outputs={ desktop_specs:'none' };
   for(const n of ['binary','docker']) needs[n]={result:'success'};
-  needs['windows-desktop']={result:'skipped'};
+  needs['windows-desktop']={result:'success'};
   assert.deepEqual(gate('pr',needs),[]);
   assert.notEqual(gate('merge',needs).length,0);
 });
 
 test('PRs without selected Web cases require builds; merge requires E2E; daily and release require both',()=>{
   for(const profile of ['pr','merge','daily','release']) {
-    const needs=Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+    const needs=Object.fromEntries(['desktop-stack','windows-l5','policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
     const distribution=profile!=='merge';
     if(profile!=='merge') needs['real-merge']={result:'skipped'};
     if(!['daily','release'].includes(profile)) needs['real-scheduled']={result:'skipped'};
-    if(!distribution) for(const n of ['binary','docker']) needs[n]={result:'skipped'};
+    if(!distribution) for(const n of ['docker']) needs[n]={result:'skipped'};
     if(!['daily','release'].includes(profile)) {
-      for(const name of ['windows-desktop','macos-desktop','st-real']) needs[name]={result:'skipped'};
+      for(const name of ['windows-l5','macos-desktop','st-real']) needs[name]={result:'skipped'};
     }
     if(profile==='pr') {
       needs.policy.outputs={ desktop_specs:'none' };

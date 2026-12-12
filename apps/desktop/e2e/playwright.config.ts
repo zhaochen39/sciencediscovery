@@ -62,7 +62,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "./node_modules/.bin/vite --port 4175 --strictPort",
+    command: "pnpm exec vite --port 4175 --strictPort",
     cwd: resolve(here, ".."),
     // The desktop config defaults sign-in to the production account service.
     // Pin this run to a same-origin base with a path prefix instead: the sign-in

@@ -41,6 +41,8 @@ function results(profile, event = 'workflow_dispatch') {
   }
   if (!policy.mocked) for (const name of ['e2e-plan', 'e2e']) needs[name].result = 'skipped';
   if (!policy.desktop_ui_st && policy.desktop_specs === 'none') needs['desktop-mocked'].result = 'skipped';
+  needs['desktop-stack'] = { result: 'success' };
+  needs['windows-l5'] = { result: ['daily', 'release'].includes(profile) ? 'success' : 'skipped' };
   return needs;
 }
 

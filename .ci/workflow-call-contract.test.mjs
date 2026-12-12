@@ -252,3 +252,14 @@ ${withArgs.join('\n')}
     "caller.yml: job 'gate' passes with.missing, which called.yml does not declare under on.workflow_call.inputs",
   ], 'an undeclared input is still reported');
 });
+
+// Job-level env is evaluated before runner context exists. Steps may use it.
+test('workflow job env never references runner context', () => {
+  const ci = readFileSync(new URL('ci.yml', workflowDirectory), 'utf8');
+  for (const block of ci.split(/\n(?=  [\w-]+:\n)/)) {
+    const jobEnv = block.match(/^    env:\n((?:[ ]{6}[^\n]*\n|\n)*)/m)?.[1] ?? '';
+    assert.doesNotMatch(jobEnv, /\$\{\{[^}]*\brunner\./);
+  }
+  assert.match(ci, /BIOMNI_DATA_ROOT=\$dataRoot/);
+  assert.match(ci, /\$env:GITHUB_ENV/);
+});
