@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { RUN_FAILURE_CODES } from "@sciencediscovery/schema";
 import { getLanguage, setLanguage, TEXT } from "../src/text.js";
-import { formatRunFailure, formatRunFailureTitle, streamCauseFromDiagnostic } from "../src/run-failure.js";
+import { formatRunFailure, formatRunFailureTitle, settingsGroupForRunFailure, streamCauseFromDiagnostic, type RunFailureSettings } from "../src/run-failure.js";
 
 const { describe, it, beforeEach } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"],
@@ -296,6 +296,49 @@ describe("a stream failure is not confused with a stopped run", () => {
       assert.equal(stopped(), "已中断");
       setLanguage("en");
       assert.equal(stopped(), "Interrupted");
+    } finally {
+      setLanguage(before);
+    }
+  });
+});
+
+describe("settings action for a failed run", () => {
+  // Every class is named here, including the ones with no button: a new class
+  // must decide whether a settings pane is its next step rather than inherit a
+  // button from a neighbour.
+  const action: Record<string, RunFailureSettings> = {
+    "hyperbot-unconfigured": "hyperbot",
+    "model-credential-missing": "models",
+    timeout: "timeouts",
+    "transport-error": "proxies",
+    unauthorized: "models",
+  };
+  // These name a retry, a provider quota, the technical details, or the
+  // composer's model chooser — none is a Settings pane.
+  const noAction = ["SESSION_MODEL_UNAVAILABLE", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
+
+  it("maps exactly the classes whose own sentence names a settings pane", () => {
+    const covered = [...Object.keys(action), ...noAction].sort();
+    assert.deepEqual(covered, [...RUN_FAILURE_CODES].sort(), "every class needs a decision");
+    for (const [code, group] of Object.entries(action)) {
+      assert.equal(settingsGroupForRunFailure(code), group, code);
+    }
+    for (const code of noAction) assert.equal(settingsGroupForRunFailure(code), undefined, code);
+  });
+
+  it("never turns an unknown or hostile code into a pane", () => {
+    for (const code of [undefined, "", "future-code", "__proto__", "constructor", "toString"]) {
+      assert.equal(settingsGroupForRunFailure(code), undefined, String(code));
+    }
+  });
+
+  it("names the destination in both languages", () => {
+    const before = getLanguage();
+    try {
+      for (const [locale, expected] of [["zh-CN", "去设置 › 模型"], ["en", "Open Settings › Models"]] as const) {
+        setLanguage(locale);
+        assert.equal(TEXT.runFailure.openSettings(TEXT.settings.system.groups.models.label), expected);
+      }
     } finally {
       setLanguage(before);
     }

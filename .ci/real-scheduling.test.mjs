@@ -12,7 +12,7 @@ import { nodeExtraSources, nodeSources, pythonProjects, pythonSources } from '..
 import { normalizeTags } from '../test/support/tagged/tags.mjs';
 import { gate, route } from './tier-policy.mjs';
 
-const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
+const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const readWorkflow = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const workflow = readWorkflow('ci');
@@ -318,10 +318,11 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   }
   // Anchored on the report job, not on the file: the GitCode upload now also
   // declares `needs: [guard, stamp, gate, st-external]`, so a bare substring
-  // match would keep passing while the report's own dependency went stale.
+  // match would keep passing while the report's own dependency went stale. The
+  // OBS archive is part of what the report waits for, like the GitCode upload.
   const report = nightly.slice(nightly.indexOf('\n  report:\n'));
   assert.ok(report.startsWith('\n  report:\n'), 'the report job is missing from nightly.yml');
-  assert.match(report, /^    needs: \[guard, stamp, gate, st-external, publish-gitcode\]$/m);
+  assert.match(report, /^    needs: \[guard, stamp, gate, st-external, publish-gitcode, publish-obs\]$/m);
   assert.match(report, /EXTERNAL_ST_RESULT: \$\{\{ needs\.st-external\.result \}\}/);
   assert.match(report, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
 });
@@ -377,7 +378,7 @@ function declaredTagArrays(text, source) {
  * still selects `fixture:standard`, which a guard that merely grepped for
  * `fixture:` would miss.
  */
-const externalStTags = ['category:st', 'tier:l2', 'status:external', 'os:linux', 'arch:amd64', 'npu:none', 'judge:none'];
+const externalStTags = ['category:st', 'tier:l2', 'status:external', 'os:linux', 'arch:amd64', 'arch:arm64', 'npu:none', 'judge:none'];
 
 function isExternalSt(tags) {
   const set = new Set(tags);

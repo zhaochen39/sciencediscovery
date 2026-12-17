@@ -45,6 +45,16 @@ import { recoverHyperbotRuns } from "../agent-run/hyperbot-run-recovery.js";
 import { handleHyperbotModelGateway } from "../agent-run/hyperbot-model-gateway.js";
 import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
+import {
+  HyperbotSkillNotFoundError,
+  forgetHyperbotSkillSwitch,
+  hyperbotSkillsRoot,
+  hyperbotSkillsStatePath,
+  listHyperbotSkills,
+  setHyperbotSkillEnabled as setHyperbotSkillEnabledByName,
+  setHyperbotSkillSwitches,
+  switchHyperbotSkills,
+} from "../agent-run/hyperbot-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
 import { drainRecordingWork } from "../agent-run/recording-wait.js";
 import { dirname, join, resolve } from "node:path";
@@ -271,7 +281,7 @@ import {
   isIdeaTreeExecutorSkill,
 } from "@sciencediscovery/idea-tree";
 
-import { SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { isDeliveredRun, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { ExternalWorkspaceError } from "../store/external-workspace.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
@@ -294,6 +304,7 @@ import {
   parseConflictPolicy,
   readMultipartUploads,
   uploadWorkspaceParts,
+  WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE,
 } from "../workspace-upload.js";
 import { sandboxNetworkRevision } from "../store/sandbox-network.js";
 import {
@@ -1176,7 +1187,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     },
   }, {
     isMainAgentBusy: async (sessionId) => (await store.listSessionRuns(sessionId))
-      .some((run) => run.status === "queued" || run.status === "running"),
+      .some((run) => (run.status === "queued" || run.status === "running") && !isDeliveredRun(run)),
   });
   provenanceRecorder.setArtifactRegisteredHandler(async ({ mediaType, sessionId, version }) => {
     await reviewerAuditCoordinator.enqueueArtifactVersion({
@@ -1297,6 +1308,23 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // With the JiuwenSwarm backend its web search is configured from the web settings: pushed once the store has
   // loaded (a few tries, the adapter may still be starting) and again on every change.
   const jiuwenSwarm = jiuwenSwarmConfigFromEnv();
+  /** Hyperbot's own staged skill catalog and the switch state its host extension reads. */
+  const hyperbotSkillsOptions = () => {
+    const catalog = skillCatalog.list();
+    return {
+      catalogIds: new Set(catalog.map((skill) => skill.id)),
+      // Managed packages live in the catalog root; the Hyperbot extension
+      // stages them from the same directory through its dynamic skill source.
+      managedSkills: catalog.flatMap((skill) => (
+        skill.source === "managed" && skill.loadFailure === undefined
+          ? [{ id: skill.id, currentRevision: skill.currentRevision }]
+          : []
+      )),
+      managedSkillsRoot: join(config.dataDir, "skills"),
+      skillsRoot: hyperbotSkillsRoot(bundledSkillsRoot),
+      statePath: hyperbotSkillsStatePath(config.dataDir),
+    };
+  };
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
   // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
   // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
@@ -2540,9 +2568,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, { applied: true, backend: "jiuwenswarm", language });
         return;
       }
-      // With the JiuwenSwarm backend, skills are JiuwenSwarm's: what it has installed, and one on/off switch per skill.
+      // Skills belong to the active backend: JiuwenSwarm's installed catalog,
+      // or the skills Hyperbot stages from its own root. Both expose one on/off
+      // switch per skill.
       if (url.pathname === "/api/jiuwenswarm/skills" && request.method === "GET") {
         if (!jiuwenSwarm) {
+          if (agentExecutor === "hyperbot") {
+            sendJson(response, 200, { backend: "hyperbot", skills: await listHyperbotSkills(hyperbotSkillsOptions()) });
+            return;
+          }
           sendJson(response, 200, { backend: "native", skills: [] });
           return;
         }
@@ -2560,7 +2594,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // because the by-name route below is one path segment wide and a skill may
       // itself be named `state`.
       if (url.pathname === "/api/jiuwenswarm/skills-batch" && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown; targets?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         if (!Array.isArray(body.targets) || body.targets.length > 1000) {
@@ -2590,41 +2624,52 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         });
         sendJson(response, 200, {
           enabled: body.enabled,
-          results: await switchJiuwenSwarmSkills({
-            bundledSkillIds: BUNDLED_SKILL_IDS,
-            config: jiuwenSwarm,
-            enabled: body.enabled,
-            resolveSkill: (id) => {
-              const snapshot = skillCatalog.resolve([id])[0];
-              // `resolve` throws its own `Skill not found: <id>`, so this only
-              // keeps the row's message named instead of a TypeError if a
-              // catalog ever answers an empty list. The throw stays inside the
-              // per-target try, which is what turns it into a result row.
-              if (!snapshot) throw new Error(`Skill not found: ${id}`);
-              return snapshot;
-            },
-            targets,
-          }),
+          results: jiuwenSwarm
+            ? await switchJiuwenSwarmSkills({
+              bundledSkillIds: BUNDLED_SKILL_IDS,
+              config: jiuwenSwarm,
+              enabled: body.enabled,
+              resolveSkill: (id) => {
+                const snapshot = skillCatalog.resolve([id])[0];
+                // `resolve` throws its own `Skill not found: <id>`, so this only
+                // keeps the row's message named instead of a TypeError if a
+                // catalog ever answers an empty list. The throw stays inside the
+                // per-target try, which is what turns it into a result row.
+                if (!snapshot) throw new Error(`Skill not found: ${id}`);
+                return snapshot;
+              },
+              targets,
+            })
+            : await switchHyperbotSkills({ ...hyperbotSkillsOptions(), enabled: body.enabled, targets }),
         });
         return;
       }
       const jiuwenSwarmSkillMatch = url.pathname.match(/^\/api\/jiuwenswarm\/skills\/([^/]+)$/);
       if (jiuwenSwarmSkillMatch && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         const name = decodePathParam(jiuwenSwarmSkillMatch[1]!, "name");
-        try {
-          await setJiuwenSwarmSkillEnabled(jiuwenSwarm, name, body.enabled);
-        } catch (error) {
-          throw new ApiStatusError(502, error instanceof Error ? error.message : String(error));
+        if (jiuwenSwarm) {
+          try {
+            await setJiuwenSwarmSkillEnabled(jiuwenSwarm, name, body.enabled);
+          } catch (error) {
+            throw new ApiStatusError(502, error instanceof Error ? error.message : String(error));
+          }
+        } else {
+          try {
+            await setHyperbotSkillEnabledByName({ ...hyperbotSkillsOptions(), enabled: body.enabled, name });
+          } catch (error) {
+            if (error instanceof HyperbotSkillNotFoundError) throw new ApiStatusError(404, error.message);
+            throw error;
+          }
         }
         sendJson(response, 200, { enabled: body.enabled, name });
         return;
       }
       const jiuwenSwarmSkillByIdMatch = url.pathname.match(/^\/api\/jiuwenswarm\/skills-by-id\/([^/]+)$/);
       if (jiuwenSwarmSkillByIdMatch && request.method === "PUT") {
-        if (!jiuwenSwarm) throw new ApiStatusError(409, "Skills are switched in JiuwenSwarm only when it is the agent backend");
+        if (!jiuwenSwarm && agentExecutor !== "hyperbot") throw new ApiStatusError(409, "Skills are switched only when JiuwenSwarm or Hyperbot is the agent backend");
         const body = await readJson<{ enabled?: unknown }>(request);
         if (typeof body.enabled !== "boolean") throw new ApiStatusError(400, "enabled must be true or false");
         const skillId = decodePathParam(jiuwenSwarmSkillByIdMatch[1]!, "skillId");
@@ -2640,6 +2685,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           snapshot = resolved;
         } catch (error) {
           throw new ApiStatusError(404, error instanceof Error ? error.message : String(error));
+        }
+        if (!jiuwenSwarm) {
+          const options = hyperbotSkillsOptions();
+          const skills = await listHyperbotSkills(options);
+          const existing = skills.find((skill) => skill.skillId === skillId);
+          if (!existing) throw new ApiStatusError(404, `Skill not found: ${skillId}`);
+          await setHyperbotSkillSwitches(options.statePath, [{ name: existing.name, enabled: body.enabled }]);
+          sendJson(response, 200, { enabled: body.enabled, name: existing.name, skillId });
+          return;
         }
         let existingName: string | undefined;
         try {
@@ -3419,6 +3473,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         await skillCatalog.delete(skillId);
         store.setAvailableSkillIds(skillCatalog.ids());
+        // A deleted package id starts again at revision 1 if recreated; do not
+        // let a new package inherit the old one's disabled switch.
+        await forgetHyperbotSkillSwitch(hyperbotSkillsStatePath(config.dataDir), skillId);
         sendJson(response, 200, { deleted: skillId });
         return;
       }
@@ -4840,24 +4897,32 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           maxRequestBytes: quotas.uploadMaxRequestBytes,
           maxWorkspaceBytes: quotas.runnerMaxWorkspaceBytes,
         };
-        const parts = await readMultipartUploads(request, uploadLimits.maxRequestBytes);
-        const result: WorkspaceUploadResult = await withWorkspaceMutation(new VersionStore(store.dataDir), store.workspacePath(sessionId), () => uploadWorkspaceParts({
-          assertArtifactPath: (path) => store.assertArtifactNameAvailable(sessionId, path),
-          conflict,
-          limits: uploadLimits,
-          listFiles: () => listWorkspaceFiles(store, sessionId),
-          parts,
-          registerArtifact: async (path) => {
-            await provenanceRecorder.registerWorkspaceArtifact({
-              origin: "user_upload",
-              originMeta: { uploadedFilename: path },
-              path,
-              sessionId,
-              workspaceRoot: store.workspacePath(sessionId),
-            });
-          },
-          workspaceRoot: store.workspacePath(sessionId),
-        }), { kind: "user-upload" });
+        // The parts are spooled to disk as they arrive, so an upload's size never
+        // decides how much memory the request takes; the spool is dropped once
+        // the parts are placed or refused.
+        const batch = await readMultipartUploads(request, uploadLimits, store.dataDir);
+        let result: WorkspaceUploadResult;
+        try {
+          result = await withWorkspaceMutation(new VersionStore(store.dataDir), store.workspacePath(sessionId), () => uploadWorkspaceParts({
+            assertArtifactPath: (path) => store.assertArtifactNameAvailable(sessionId, path),
+            conflict,
+            limits: uploadLimits,
+            listFiles: () => listWorkspaceFiles(store, sessionId),
+            parts: batch.parts,
+            registerArtifact: async (path) => {
+              await provenanceRecorder.registerWorkspaceArtifact({
+                origin: "user_upload",
+                originMeta: { uploadedFilename: path },
+                path,
+                sessionId,
+                workspaceRoot: store.workspacePath(sessionId),
+              });
+            },
+            workspaceRoot: store.workspacePath(sessionId),
+          }), { kind: "user-upload" });
+        } finally {
+          await batch.dispose();
+        }
         // Mirror each uploaded file into a SourceFile node + feeds edge to the
         // session's ResearchGoal. Fire-and-forget: a degraded/unreachable graph
         // never fails the upload (the sink swallows). Only non-failed entries
@@ -5147,6 +5212,30 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 202, {
           message: await steerSessionRun(store, sessionRunSteerMatch[1]!, sessionRunSteerMatch[2]!, body.message),
         });
+        return;
+      }
+
+      // The queue row's ↑ key and the waiting line's 撤回 key, on one path.
+      //
+      // POST asks for the message to enter the conversation at the running
+      // answer's next turn boundary. Nothing is aborted and nothing is
+      // reordered: the run keeps its status and its queueOrder until it is
+      // actually handed over, so a withdrawal is just the DELETE below and the
+      // row is exactly where it was. Both answer with the run as it now
+      // stands, which is what the press needs to know — `status` still
+      // `queued` means the message is waiting, anything else means it went in.
+      const sessionRunDeliverMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/deliver$/);
+      if (sessionRunDeliverMatch && (request.method === "POST" || request.method === "DELETE")) {
+        const sessionId = decodePathParam(sessionRunDeliverMatch[1]!, "sessionId");
+        const runId = decodePathParam(sessionRunDeliverMatch[2]!, "runId");
+        store.assertSessionWritable(sessionId);
+        sendJson(
+          response,
+          200,
+          request.method === "POST"
+            ? await store.requestSessionRunDelivery(sessionId, runId)
+            : await store.withdrawSessionRunDelivery(sessionId, runId),
+        );
         return;
       }
 
@@ -6023,6 +6112,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // this code, so the status follows the code rather than the prose of a
       // message a later edit could reword.
       else if (code === "INVALID_UPLOAD_PATH") sendError(response, 400, message);
+      // A part whose header block passes the reader's ceiling is refused by a
+      // bound this server once accepted bodies past, so the caller crossing it
+      // is client input: 400 with the refusal's own wording, matched by the
+      // code so a wording edit cannot turn it back into a server fault.
+      else if (code === WORKSPACE_UPLOAD_HEADERS_MALFORMED_CODE) sendError(response, 400, message);
       else if (/^(Project|Session|Proxy server|Provider|Model) not found(?:: .+)?$/.test(message)) sendError(response, 404, message);
       else if (/^(Execution|Transfer|Timer|Subagent) not found: .+$/.test(message)) sendError(response, 404, message);
       else if (message === "Session is archived and read-only") sendError(response, 409, message);

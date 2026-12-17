@@ -108,6 +108,10 @@ interface Props {
   onShowGuide: () => void;
   /** See `ModelSettings.signedIn`: the credits model is unavailable without it. */
   signedIn: boolean;
+  /** A one-shot request from another surface to run About's update check. */
+  aboutAutoCheck?: boolean;
+  /** Clears that request once About has handled it. */
+  onAboutAutoCheck?: () => void;
   state: WorkspaceState;
 }
 
@@ -121,6 +125,8 @@ interface Props {
  * its own fields as they are left.
  */
 export function SystemSettingsDialog({
+  aboutAutoCheck,
+  onAboutAutoCheck,
   onTrySpecialist,
   actions,
   client,
@@ -234,8 +240,18 @@ export function SystemSettingsDialog({
   // drawer that traps first can call preventDefault and this one stands down.
   useDialogFocusTrap(panel, { initial: "panel" });
 
-  const navCategories = filterSettingsGroups(navQuery, TEXT.settings.system.groups, CATEGORIES);
-  const navMatches = filteredSettingsGroups(navQuery, TEXT.settings.system.groups, CATEGORIES);
+  // The Hyperbot page is only useful on a build whose executor is Hyperbot;
+  // `/api/health` reports `hyperbotConfigured` only on those builds, which
+  // `state.hyperbot` mirrors. Listing it on every other build opens a page
+  // that can only say its settings do not apply here (#2580).
+  const categories = state.hyperbot === undefined
+    ? CATEGORIES.map((category) => ({
+      ...category,
+      groups: category.groups.filter((item) => item !== "hyperbot"),
+    }))
+    : CATEGORIES;
+  const navCategories = filterSettingsGroups(navQuery, TEXT.settings.system.groups, categories);
+  const navMatches = filteredSettingsGroups(navQuery, TEXT.settings.system.groups, categories);
   const filtering = navQuery.trim() !== "";
   const meta = TEXT.settings.system.groups[group];
 
@@ -244,7 +260,7 @@ export function SystemSettingsDialog({
       case "general":
         return <GeneralSettings onShowGuide={onShowGuide} />;
       case "about":
-        return <AboutSettings client={client} />;
+        return <AboutSettings autoCheck={aboutAutoCheck} client={client} onAutoCheck={onAboutAutoCheck} />;
       case "memory":
         return <MemorySettings client={client} />;
       case "models":

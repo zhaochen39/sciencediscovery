@@ -400,7 +400,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   color: var(--success);
   font-size: 11.5px;
 }
-.row-note.is-error { color: var(--danger); }
+.row-note.is-error { color: var(--danger); white-space: pre-wrap; }
 /* A refused number keeps its text; the border says which field the note belongs
    to, so the reason is not read as a comment about the row above. */
 .settings-row .field-input[aria-invalid="true"] { border-color: var(--danger); }
@@ -2507,3 +2507,57 @@ a.secondary-button {
   color: var(--text-heading);
 }
 
+/* #2401: the remote hosts page keeps its cards and adopts the shared surface —
+   the same panel colour, 6px corners, 16px inset and 1px separators the
+   settings batch uses. This is the page-scoped hook only; the form grid, the
+   connection log and the field order are unchanged. */
+/* The `.settings-card` base rule in design.css has one class and loads later;
+   this selector carries the list scope (and `:has`) so the panel surface
+   actually wins for the host cards. */
+.settings-list:has(> .remote-host-card) > .remote-host-card {
+  padding: 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+
+/* One panel for the whole host list: only this list loses its 8px gaps, and
+   only its outer corners are rounded. The `:has` scope keeps every other
+   `.settings-list` untouched. */
+.settings-list:has(> .remote-host-card) {
+  gap: 0;
+}
+
+.settings-list:has(> .remote-host-card) > .remote-host-card:first-child {
+  border-radius: 6px 6px 0 0;
+}
+
+.settings-list:has(> .remote-host-card) > .remote-host-card:last-child {
+  border-radius: 0 0 6px 6px;
+}
+
+.settings-list:has(> .remote-host-card) > .remote-host-card:only-child {
+  border-radius: 6px;
+}
+
+.settings-list:has(> .remote-host-card) > .remote-host-card:not(:first-child):not(:last-child) {
+  border-radius: 0;
+}
+
+/* The hairline sits between cards only: the first card keeps no top border, so
+   the panel's top edge is not drawn twice. */
+.settings-list:has(> .remote-host-card) > .remote-host-card + .remote-host-card {
+  border-top: 1px solid #ededed;
+}
+
+/* Scoped to the remote-hosts registration/credential form: the same
+   `.settings-card.is-form` is also the Skills create form, which this PR does
+   not touch (review F2). Two classes are needed — `design.css` declares
+   `.settings-card` at the same (0,1,0) specificity and is imported after this
+   sheet, so a single-class rule would lose the surface. */
+.settings-card.remote-host-form {
+  padding: 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}

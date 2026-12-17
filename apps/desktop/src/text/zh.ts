@@ -72,10 +72,10 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     const runner = runnerId ? `（Runner ${runnerId}）` : "";
     switch (operation) {
       case "create": return `创建命名 ${language ?? ""} 环境 ${name ?? environmentId ?? ""}${runner}`;
-      case "delete": return `删除命名环境 ${environmentId ?? ""}${runner}`;
-      case "install": return `在命名环境 ${environmentId ?? ""} 中安装 ${manager ?? ""} 软件包${runner}`;
+      case "delete": return `删除命名环境 ${name ?? environmentId ?? ""}${runner}`;
+      case "install": return `在命名环境 ${name ?? environmentId ?? ""} 中安装 ${manager ?? ""} 软件包${runner}`;
       case "setup": return `在所选 Runner 上初始化科研环境${runner}`;
-      case "uninstall": return `从命名环境 ${environmentId ?? ""} 中卸载软件包${runner}`;
+      case "uninstall": return `从命名环境 ${name ?? environmentId ?? ""} 中卸载软件包${runner}`;
     }
   },
   "workspace-sync": ({ direction, paths, runnerId }) =>
@@ -638,7 +638,6 @@ export const ZH = {
   },
 
   composer: {
-    placeholder: "需要帮你做些什么？输入“/”快速引用技能及指令",
     /** After a design command is seeded the composer is no longer waiting for
      *  any request: the only useful next line is the goal itself. */
     evolvePlaceholder: "请描述你想要优化的对象和评估标准",
@@ -659,9 +658,6 @@ export const ZH = {
     sendNoModel: "请先选择一个模型再发送",
     sendBusy: "正在发送，请稍候",
     stop: "停止",
-    /** 一轮回答进行中时的发送键：消息不等待本轮结束，而是排到它后面的队列里。
-     *  停止按钮仍在旁边，取消和排队都只需一次点击。 */
-    queue: "加入队列",
     /** 设计命令上的 ✕：对话框给的是建议，改主意的人要能把它去掉再说话。 */
     clearCommand: "移除指令",
     modelSelect: "选择模型",
@@ -1041,6 +1037,8 @@ export const ZH = {
     queuedReorderHint: "拖动调整执行顺序",
     /** ✏ 按钮：把这条排队消息取回输入框改写。 */
     queuedEdit: "取回输入框修改",
+    /** ↑ 按钮：把这条排队消息立刻送进对话。时机由系统挑，用户不用判断。 */
+    queuedSendNow: "立即发送",
     queuedCancel: "移出队列",
     /** 排队的消息在开始前被移出了队列。 */
     queuedCancelToastCancelled: "已移出队列。",
@@ -1062,7 +1060,19 @@ export const ZH = {
     /** #1583: the one automatic continuation also stopped on a preamble. */
     autoContinuedStalled: "自动继续一次后仍未产出结果",
     droppedEvents: (count: number) => `有 ${count} 条更早的事件未能重放，以下是可恢复的部分。`,
-    unknownEvents: (count: number) => `有 ${count} 个本版本不认识的事件被跳过。`,
+    unknownEventsSummary: (count: number, kinds?: number) => kinds !== undefined && kinds > 1
+      ? `当前版本跳过 ${count} 个不支持的事件（${kinds} 种类型）。`
+      : `当前版本跳过 ${count} 个不支持的事件。`,
+    unknownEventsGuidance: "这可能是因为服务端版本较新，请升级桌面端后重试；如果升级后仍未解决，请提交反馈。",
+    unknownEventsUnnamed: "未命名事件",
+    unknownEventsCheckUpdate: "检查更新",
+    unknownEventsFeedback: "提交反馈",
+    unknownEventsDetails: "查看事件详情",
+    unknownEventsFirstSeen: (sequence: number) => `首次 #${sequence}`,
+    unknownEventsLastSeen: (sequence: number) => `最近 #${sequence}`,
+    unknownEventsOtherEvents: (count: number) => `另有 ${count} 个其它类型的事件`,
+    unknownEventsFeedbackTitle: "当前版本跳过不支持的事件",
+    unknownEventsFeedbackBody: "界面提示“当前版本跳过不支持的事件”。如果升级后仍未解决，请在这里补充说明。",
     sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>
       `完全访问已自动批准本次执行的沙箱网络访问（${runner}）：${hosts}。用途：${purpose}。范围：仅本次执行。`,
     autoApprovedCount: (count: number) => `自动审批已放行 ${count} 次`,
@@ -1212,7 +1222,7 @@ export const ZH = {
   /** The welcome page a session starts on: the wordmark, the three ways in,
    *  and the starter prompts behind each of them. */
   landing: {
-    tagline: "科学探索 更高效",
+    tagline: "科学探索更高效",
     placeholder: "有什么需要我帮忙的…",
     /** The ✕ on the category chip inside the composer. */
     clearCategory: "取消分类",
@@ -1600,6 +1610,11 @@ export const ZH = {
       update: {
         action: "检查更新",
         checking: "检查中…",
+        // 进行中按壳层实际发出的请求分步说明（W45）；shell 没报告的瞬间用「连接」句。
+        stepWaiting: "正在连接更新服务器…",
+        stepResolveRelease: "正在获取发布版本列表…",
+        stepFetchManifest: "正在读取更新清单 latest.yml…",
+        stepFetchArtifact: "正在获取安装包信息…",
         // 没有连接桌面程序（用浏览器打开设置页）时，这一行只有一句说明。
         unavailable: "没有连接到桌面程序，无法检查更新",
         // 每种结果一句话，说清是什么情况、接下来该做什么。
@@ -1728,6 +1743,7 @@ export const ZH = {
 
       heading: "技能",
       jiuwenSwarmOnly: "当前执行器不是 JiuwenSwarm，技能开关不可用。",
+      hyperbotUnsupported: "Hyperbot 后端不会加载此技能。",
       noProject: "还没有可用的项目，无法读取技能选择。",
       off: "已停用",
       on: "已启用",
@@ -2304,7 +2320,7 @@ export const ZH = {
       eyebrow: "设置",
       navLabel: "设置目录",
       navSearch: "搜索设置",
-      navSearchPlaceholder: "搜索设置页（按 / 聚焦）",
+      navSearchPlaceholder: "搜索设置页",
       navSearchClear: "清空搜索",
       navSearchEmpty: (query: string) => `没有匹配「${query}」的设置页`,
       navSearchCount: (count: number) => `匹配到 ${count} 个设置页`,
@@ -3490,7 +3506,9 @@ export const ZH = {
     "model-credential-missing": "这个模型在设置里没有保存 API Key，运行无法开始。到 设置 › 模型 补上后重试。",
     "hyperbot-unconfigured": "当前版本运行在 Hyperbot 后端上，但连接信息还不完整，消息无法运行。请打开 设置 › Hyperbot 连接，补全缺少的项后重新发送。",
     unknown: "任务未能完成，运行已停止。建议重试；若再次失败，请展开技术详情排查原因。",
-    retry: "重试",
+    retry: "重试本轮",
+    /** 卡片上的设置入口：按钮的名字就是目的地的名字，不另写一句。 */
+    openSettings: (label: string) => `去设置 › ${label}`,
     retryBlockedRunning: "当前有运行正在进行，结束后再重试。",
     retryBlockedReadOnly: "只读会话不能重新发送消息。",
     retryBlockedNoModel: "当前没有可用模型，先在设置中添加模型再重试。",

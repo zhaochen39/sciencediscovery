@@ -4,17 +4,22 @@
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  MAX_NATIVE_DOCUMENT_BYTES,
+  SKILL_FRONTMATTER_MAX_BYTES,
+  SKILL_FRONTMATTER_PATTERN,
+  generatedSkillHeader,
+  normalizeSkillField,
+  parseSkillFrontmatterFields,
+} from "./skill-frontmatter.mjs";
 
 /** Soft advisory only: upstream #95 lazy skill discovery has no hard preload cap. */
 export const NATIVE_SKILL_LIMIT = 256;
 /** Main SKILL.md body budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_MAX_BYTES = 7168;
-/** Metadata read window of the oldest supported Hyperbot catalog. */
-const NATIVE_SKILL_FRONTMATTER_MAX_BYTES = 2048;
 /** Per-resource budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_RESOURCE_MAX_BYTES = 4096;
 export const NATIVE_SKILL_RESOURCE_LIMIT = 12;
-const MAX_NATIVE_DOCUMENT_BYTES = 32_768;
 const MAX_NATIVE_RESOURCE_BYTES = 16_384;
 const MAX_NATIVE_BUNDLE_BYTES = 65_536;
 
@@ -46,24 +51,36 @@ export const NATIVE_SKILL_OMIT = Object.freeze([]);
 
 const validName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
-const frontmatterPattern = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 
 function parseFrontmatter(text) {
-  const match = frontmatterPattern.exec(text);
+  const match = SKILL_FRONTMATTER_PATTERN.exec(text);
   if (!match) return { body: text, name: "", description: "" };
-  const header = match[1];
-  const body = text.slice(match[0].length);
-  const name = /^name:\s*(.+)$/m.exec(header)?.[1]?.trim() ?? "";
-  const description = /^description:\s*(.+)$/m.exec(header)?.[1]?.trim() ?? "";
-  return { body, name, description };
+  const fields = parseSkillFrontmatterFields(match[1]);
+  return {
+    body: text.slice(match[0].length),
+    name: normalizeSkillField(fields.name),
+    description: normalizeSkillField(fields.description),
+  };
 }
 
 function validateNativeFrontmatter(name, text) {
-  const match = frontmatterPattern.exec(text);
+  const match = SKILL_FRONTMATTER_PATTERN.exec(text);
   if (!match) throw new Error(`${name}/SKILL.md: missing complete YAML frontmatter`);
   const bytes = Buffer.byteLength(match[0], "utf8");
-  if (bytes > NATIVE_SKILL_FRONTMATTER_MAX_BYTES) {
-    throw new Error(`${name}/SKILL.md: frontmatter is ${bytes} bytes, over Hyperbot's ${NATIVE_SKILL_FRONTMATTER_MAX_BYTES}-byte catalog limit`);
+  if (bytes > SKILL_FRONTMATTER_MAX_BYTES) {
+    throw new Error(`${name}/SKILL.md: frontmatter is ${bytes} bytes, over Hyperbot's ${SKILL_FRONTMATTER_MAX_BYTES}-byte catalog limit`);
+  }
+  const fields = parseSkillFrontmatterFields(match[1]);
+  const headerName = normalizeSkillField(fields.name);
+  const headerDescription = normalizeSkillField(fields.description);
+  // The same header contract the API listing applies, so the settings page
+  // and Hyperbot agree on which packages exist. The split path generates a
+  // fresh header from the name and description fallback and is checked there.
+  if (headerName !== name) {
+    throw new Error(`${name}/SKILL.md: frontmatter name must match the skill directory`);
+  }
+  if (!headerDescription) {
+    throw new Error(`${name}/SKILL.md: frontmatter description must be a non-empty string`);
   }
 }
 
@@ -191,7 +208,7 @@ export function planNativeSkill(name, files, readLimits) {
   ].join("\n");
   if (split) {
     header = parseFrontmatter(text);
-    const prefix = `---\nname: ${name}\ndescription: ${header.description || name}\n---\n`;
+    const prefix = generatedSkillHeader(name, header.description || name);
     validateNativeFrontmatter(name, prefix);
     // The first native read should contain real instructions, not just an index.
     // Reserve the longest possible continuation so the main page always fits.
@@ -243,7 +260,7 @@ export function planNativeSkill(name, files, readLimits) {
   }
   let guide;
   if (split) {
-    guide = `---\nname: ${name}\ndescription: ${header.description || name}\n---\n`
+    guide = generatedSkillHeader(name, header.description || name)
       + continuation(bodyParts.map(({ path }) => path)) + firstBody;
     if (Buffer.byteLength(guide, "utf8") > NATIVE_SKILL_MAX_BYTES) {
       throw new Error(`Staged guide for ${name} still exceeds the native Skill budget`);

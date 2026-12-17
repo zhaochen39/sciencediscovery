@@ -795,19 +795,24 @@ test("main and child execution bindings route by Runner ID and record isolated w
 
 test("main and child scientific environment operations use the selected Runner and recheck authorization", async () => {
   const calls: Array<{ method: string; args: unknown[] }> = [];
+  const descriptions: Array<{ name?: string; operation?: string }> = [];
   let allowed = true;
   let revokeOnApproval = false;
   let approvals = 0;
   const remote = Object.fromEntries(["createEnvironment", "deleteEnvironment", "installEnvironment", "uninstallEnvironment",
     "listEnvironments", "getEnvironmentSetup", "setupScientificEnvironments"].map((method) => [method, async (...args: unknown[]) => {
     calls.push({ method, args });
-    return method === "listEnvironments" ? [] : {};
+    return method === "listEnvironments" ? [{ id: "task-test", name: "Remote Science" }] : {};
   }])) as unknown as RunnerClient;
   for (const agentId of ["main", "subagent:child"]) {
     const workspaceKey = agentId === "main" ? "project/session" : "project/session/agents/child";
     const binding = createWorkspaceExecutionBindings({
       agentId, executionId: "test", sessionId: "session", permissionScopeLabel: "test", workspaceRoot: "/local/workspace",
-      permission: { requirePrivilege: async () => { approvals++; if (revokeOnApproval) allowed = false; } } as unknown as AgentPermissionRuntime,
+      permission: { requirePrivilege: async (input: { description?: { name?: string; operation?: string } }) => {
+        approvals++;
+        if (input.description) descriptions.push(input.description);
+        if (revokeOnApproval) allowed = false;
+      } } as unknown as AgentPermissionRuntime,
       store: { assertSessionWritable() {}, assertSessionAllowsRunner() {}, getEnvironmentSourceSettings: () => ({ condaSource: "upstream", pipSource: "upstream" }),
         replaceScientificEnvironmentCatalog: async () => { throw new Error("remote catalog must not replace local catalog"); },
       } as unknown as SessionStore,
@@ -825,20 +830,142 @@ test("main and child scientific environment operations use the selected Runner a
     }]);
     await binding.uninstall("task-test", { packages: ["numpy"] }, undefined, "runner-1");
     await binding.delete("task-test", undefined, "runner-1");
+    const remoteMutations = descriptions.filter(item => ["delete", "install", "uninstall"].includes(item.operation ?? ""));
+    assert.ok(remoteMutations.length >= 3);
+    assert.ok(remoteMutations.every(item => item.name === "Remote Science"), JSON.stringify(remoteMutations));
     const beforeStatus = approvals;
     await binding.setup!(false, undefined, "runner-1");
     assert.equal(approvals, beforeStatus);
     await binding.setup!(true, undefined, "runner-1");
     assert.equal(approvals, beforeStatus + 1);
     await assert.rejects(binding.create({ name: "no", language: "r" }, undefined, "not-allowed"), /may not run/);
-    const beforeRevocation = calls.length;
+    // Reading the catalog to name the environment in the approval description
+    // is allowed before approval; mutations are not.
+    const mutations = () => calls.filter(item => item.method !== "listEnvironments").length;
+    const beforeRevocation = mutations();
     revokeOnApproval = true;
     await assert.rejects(binding.delete("task-test", undefined, "runner-1"), /revoked/);
-    assert.equal(calls.length, beforeRevocation);
+    assert.equal(mutations(), beforeRevocation);
     revokeOnApproval = false;
     allowed = true;
   }
-  assert.equal(calls.length, 14);
+  const counts = calls.reduce<Record<string, number>>((total, call) => {
+    total[call.method] = (total[call.method] ?? 0) + 1;
+    return total;
+  }, {});
+  assert.deepEqual(counts, {
+    // Two Sessions; each reads the catalog from list() and once per
+    // install/uninstall/delete before approval. The revoked delete still
+    // records that pre-approval read, then throws before deleteEnvironment.
+    createEnvironment: 2,
+    deleteEnvironment: 2,
+    getEnvironmentSetup: 2,
+    installEnvironment: 2,
+    listEnvironments: 10,
+    setupScientificEnvironments: 2,
+    uninstallEnvironment: 2,
+  });
+});
+
+test("a local Runner revoked during approval does not mutate the environment", async () => {
+  let allowed = true;
+  const installs: unknown[] = [];
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main",
+    executionId: "run-1",
+    permission: {
+      getEpoch: () => ({ id: "epoch-1" }),
+      requirePrivilege: async () => { allowed = false; },
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: {} as ProvenanceRecorder,
+    runnerClient: {
+      installEnvironment: async (...args: unknown[]) => { installs.push(args); return {} as never; },
+      listEnvironments: async () => [{ id: "env", name: "Env" }],
+    } as unknown as RunnerClient,
+    scientificEnvironments: [],
+    sessionId: "session-1",
+    store: {
+      assertSessionAllowsRunner() { if (!allowed) throw new Error("runner revoked"); },
+      assertSessionWritable() {},
+      getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      listEnvironments: () => [{ id: "env", name: "Env" }],
+      replaceScientificEnvironmentCatalog: async () => undefined,
+    } as unknown as SessionStore,
+    workspaceRoot: "/workspace",
+  });
+
+  await assert.rejects(
+    bindings.environmentManagement!.install("env", { manager: "pip", packages: ["six"] }, undefined, "local"),
+    /runner revoked/,
+  );
+  assert.equal(installs.length, 0);
+});
+
+test("an unresponsive remote catalog does not hold the approval card", async () => {
+  const summaries: string[] = [];
+  const installs: unknown[] = [];
+  const remote = {
+    installEnvironment: async (...args: unknown[]) => { installs.push(args); return {} as never; },
+    listEnvironments: () => new Promise<never>(() => undefined),
+  } as unknown as RunnerClient;
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main",
+    executionId: "run-1",
+    permission: {
+      getEpoch: () => ({ id: "epoch-1" }),
+      requirePrivilege: async (input: { summary: string }) => { summaries.push(input.summary); },
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: {} as ProvenanceRecorder,
+    remoteTargets: [{ hostAlias: "remote", runnerId: "runner-1", runnerClient: () => remote, workspaceKey: "wk" }],
+    runnerClient: new Proxy({} as RunnerClient, { get() { throw new Error("must not call local Runner"); } }),
+    scientificEnvironments: [],
+    sessionId: "session-1",
+    store: {
+      assertSessionAllowsRunner() {}, assertSessionWritable() {},
+      getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      replaceScientificEnvironmentCatalog: async () => undefined,
+    } as unknown as SessionStore,
+    workspaceRoot: "/workspace",
+  });
+
+  await bindings.environmentManagement!.install("env", { manager: "pip", packages: ["six"] }, undefined, "runner-1");
+  assert.equal(summaries.length, 1);
+  assert.equal(installs.length, 1);
+});
+
+test("a disconnected remote Runner still raises the approval card", async () => {
+  const summaries: string[] = [];
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main",
+    executionId: "run-1",
+    permission: {
+      getEpoch: () => ({ id: "epoch-1" }),
+      requirePrivilege: async (input: { summary: string }) => { summaries.push(input.summary); },
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: {} as ProvenanceRecorder,
+    remoteTargets: [{
+      hostAlias: "remote", runnerId: "runner-1", workspaceKey: "wk",
+      runnerClient: () => { throw new Error("Remote runner is not connected"); },
+    }],
+    runnerClient: new Proxy({} as RunnerClient, { get() { throw new Error("must not call local Runner"); } }),
+    scientificEnvironments: [],
+    sessionId: "session-1",
+    store: {
+      assertSessionAllowsRunner() {}, assertSessionWritable() {},
+      getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      replaceScientificEnvironmentCatalog: async () => undefined,
+    } as unknown as SessionStore,
+    workspaceRoot: "/workspace",
+  });
+
+  await assert.rejects(
+    bindings.environmentManagement!.install("env", { manager: "pip", packages: ["six"] }, undefined, "runner-1"),
+    /not connected/,
+  );
+  assert.equal(summaries.length, 1);
 });
 
 test("scientific executions forward the current outbound route and omit it for no-network epochs", async () => {
@@ -887,6 +1014,7 @@ test("scientific executions forward the current outbound route and omit it for n
 
 test("environment install forwards the trusted workspace only from the Agent binding", async () => {
   const installInputs: unknown[] = [];
+  const permissionDescriptions: unknown[] = [];
   const permissionSummaries: string[] = [];
   const revision = {
     channels: ["https://pypi.org/simple"], createdAt: new Date().toISOString(), environmentId: "task-python",
@@ -899,7 +1027,10 @@ test("environment install forwards the trusted workspace only from the Agent bin
     executionId: "run-1",
     permission: {
       getEpoch: () => ({ id: "epoch-1" }),
-      requirePrivilege: async (input: { summary: string }) => { permissionSummaries.push(input.summary); },
+      requirePrivilege: async (input: { description?: unknown; summary: string }) => {
+        permissionDescriptions.push(input.description);
+        permissionSummaries.push(input.summary);
+      },
     } as unknown as AgentPermissionRuntime,
     permissionScopeLabel: "in test",
     provenanceRecorder: { cas: { verify: async () => true } } as unknown as ProvenanceRecorder,
@@ -913,6 +1044,7 @@ test("environment install forwards the trusted workspace only from the Agent bin
     store: {
       assertSessionWritable() {}, assertSessionAllowsRunner() {},
       getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      listEnvironments: () => [{ id: "task-python", name: "Task Python" }],
       replaceScientificEnvironmentCatalog: async () => undefined,
     } as unknown as SessionStore,
     workspaceRoot: "/data/projects/session-1",
@@ -945,6 +1077,10 @@ test("environment install forwards the trusted workspace only from the Agent bin
   assert.deepEqual(permissionSummaries, [
     "Install pip packages in named environment task-python",
     "Install pip packages in named environment task-python",
+  ]);
+  assert.deepEqual(permissionDescriptions, [
+    { environmentId: "task-python", kind: "environment", manager: "pip", name: "Task Python", operation: "install" },
+    { environmentId: "task-python", kind: "environment", manager: "pip", name: "Task Python", operation: "install" },
   ]);
 });
 

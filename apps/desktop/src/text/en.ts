@@ -72,10 +72,10 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     const runner = runnerId ? ` on Runner ${runnerId}` : "";
     switch (operation) {
       case "create": return `Create named ${language ?? ""} environment ${name ?? environmentId ?? ""}${runner}`;
-      case "delete": return `Delete named environment ${environmentId ?? ""}${runner}`;
-      case "install": return `Install ${manager ?? ""} packages in named environment ${environmentId ?? ""}${runner}`;
+      case "delete": return `Delete named environment ${name ?? environmentId ?? ""}${runner}`;
+      case "install": return `Install ${manager ?? ""} packages in named environment ${name ?? environmentId ?? ""}${runner}`;
       case "setup": return `Set up scientific environments on the selected Runner${runner}`;
-      case "uninstall": return `Uninstall packages from named environment ${environmentId ?? ""}${runner}`;
+      case "uninstall": return `Uninstall packages from named environment ${name ?? environmentId ?? ""}${runner}`;
     }
   },
   "workspace-sync": ({ direction, paths, runnerId }) => `${direction} Runner ${runnerId}: ${paths.join(", ")}`,
@@ -628,7 +628,6 @@ export const EN: Text = {
   },
 
   composer: {
-    placeholder: "What can I help you with? Type “/” to reference a skill or instruction",
     /** After a design command is seeded the composer is no longer waiting for
      *  any request: the only useful next line is the goal itself. */
     evolvePlaceholder: "Describe what you want to optimize and how it should be scored",
@@ -649,10 +648,6 @@ export const EN: Text = {
     sendNoModel: "Choose a model before sending",
     sendBusy: "Sending, one moment",
     stop: "Stop",
-    /** The send key while a run is active: the message joins the queue behind
-     *  it instead of waiting for the turn to end. The stop button stays beside
-     *  it, so cancelling and queueing are both one click. */
-    queue: "Add to queue",
     /** The ✕ on the design command token; the dialog only suggested it. */
     clearCommand: "Remove command",
     modelSelect: "Choose a model",
@@ -1016,6 +1011,9 @@ export const EN: Text = {
     queuedReorderHint: "Drag to reorder",
     /** The pencil key: bring the queued prompt back to the composer. */
     queuedEdit: "Back to the composer",
+    /** The upward-arrow key: put this queued prompt into the conversation
+     *  now. The system picks the moment; the reader never has to judge it. */
+    queuedSendNow: "Send now",
     queuedCancel: "Remove from queue",
     /** The queued run left the queue before it started. */
     queuedCancelToastCancelled: "Removed from the queue.",
@@ -1042,8 +1040,19 @@ export const EN: Text = {
     autoContinuedStalled: "The automatic continuation also produced no result.",
     droppedEvents: (count: number) =>
       `${count} earlier ${count === 1 ? "event" : "events"} could not be replayed; the recoverable part is below.`,
-    unknownEvents: (count: number) =>
-      `Skipped ${count} ${count === 1 ? "event" : "events"} this version does not recognise.`,
+    unknownEventsSummary: (count: number, kinds?: number) => kinds !== undefined && kinds > 1
+      ? `This version skipped ${count} unsupported ${count === 1 ? "event" : "events"} (${kinds} types).`
+      : `This version skipped ${count} unsupported ${count === 1 ? "event" : "events"}.`,
+    unknownEventsGuidance: "This usually means the server is newer. Update the desktop app and try again; if the issue persists after updating, please send feedback.",
+    unknownEventsUnnamed: "(unnamed event)",
+    unknownEventsCheckUpdate: "Check for updates",
+    unknownEventsFeedback: "Send feedback",
+    unknownEventsDetails: "View event details",
+    unknownEventsFirstSeen: (sequence: number) => `first #${sequence}`,
+    unknownEventsLastSeen: (sequence: number) => `last #${sequence}`,
+    unknownEventsOtherEvents: (count: number) => `plus ${count} ${count === 1 ? "event" : "events"} of other types`,
+    unknownEventsFeedbackTitle: "This version skipped unsupported events",
+    unknownEventsFeedbackBody: "The UI reported that this version skipped unsupported events. If the issue persists after updating, please add details here.",
     /** Full access auto-approved a sandbox egress request without showing a
      *  card; the transcript still has to say what was opened. */
     sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>
@@ -1558,6 +1567,13 @@ export const EN: Text = {
       update: {
         action: "Check for updates",
         checking: "Checking…",
+        // Step-by-step narration while a check runs (W45), mirroring the
+        // requests the shell really sends; before the first step is reported
+        // the connecting sentence is the honest default.
+        stepWaiting: "Connecting to the update server…",
+        stepResolveRelease: "Fetching the list of published releases…",
+        stepFetchManifest: "Reading the update manifest latest.yml…",
+        stepFetchArtifact: "Fetching the installer details…",
         // Without the desktop app (settings opened in a browser) the line is
         // only this one sentence.
         unavailable: "The desktop app is not connected, so there is nothing to check with",
@@ -1690,6 +1706,7 @@ export const EN: Text = {
 
       heading: "Skills",
       jiuwenSwarmOnly: "The current agent backend is not JiuwenSwarm, so skill switches are unavailable.",
+      hyperbotUnsupported: "The Hyperbot backend does not load this skill.",
       noProject: "No project is available, so skill choices cannot be read.",
       off: "Off",
       on: "On",
@@ -2271,7 +2288,7 @@ export const EN: Text = {
       eyebrow: "Settings",
       navLabel: "Settings directory",
       navSearch: "Search settings",
-      navSearchPlaceholder: "Search settings (press / to focus)",
+      navSearchPlaceholder: "Search settings",
       navSearchClear: "Clear the search",
       navSearchEmpty: (query: string) => `No settings page matches “${query}”`,
       navSearchCount: (count: number) => `${count} settings ${count === 1 ? "page" : "pages"} match`,
@@ -3441,7 +3458,10 @@ export const EN: Text = {
     "model-credential-missing": "This model has no saved API key, so the run cannot start. Add one in Settings › Models and try again.",
     "hyperbot-unconfigured": "This build runs on Hyperbot, but its connection is incomplete, so the message could not run. Open Settings › Hyperbot connection, fill in the missing fields and send the message again.",
     unknown: "The task stopped before it could finish. Retry; if it fails again, open the technical details to investigate.",
-    retry: "Retry",
+    retry: "Retry this turn",
+    /** The card's settings control: the button is named after its destination,
+     *  not given a sentence of its own. */
+    openSettings: (label: string) => `Open Settings › ${label}`,
     retryBlockedRunning: "A run is in progress; retry when it ends.",
     retryBlockedReadOnly: "This transcript is read-only, so a message cannot be sent again.",
     retryBlockedNoModel: "No model is available; add one in Settings and retry.",
