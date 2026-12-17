@@ -31,7 +31,7 @@ import {
 import { sharedCacheEnv } from '../test/support/tagged/shared.mjs';
 import { SELF_HOSTED_FOUR_STACK_SHARDS, SELF_HOSTED_MOCKED_SHARDS, buildMockedMatrix } from './mocked-matrix.mjs';
 import { reconcileMocked } from './mocked-report.mjs';
-import { SELF_HOSTED_ARM64_RUNNER, SELF_HOSTED_HEAVY_RUNNER, SELF_HOSTED_PR_ARM64_RUNNER, SELF_HOSTED_PR_RUNNER, route } from './tier-policy.mjs';
+import { SELF_HOSTED_ARM64_RUNNER, SELF_HOSTED_HEAVY_ARM64_RUNNER, SELF_HOSTED_HEAVY_RUNNER, SELF_HOSTED_PR_ARM64_RUNNER, SELF_HOSTED_PR_RUNNER, route } from './tier-policy.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,7 +81,8 @@ test('merge_group policy supports x86_64 and ARM64 runner routing', () => {
     const arm64 = route('merge_group', 'pr', 'jiuwenswarm', null, 'linux-windows', { selfHostedMergeQueue: true });
     assert.equal(arm64.self_hosted_merge_queue, true);
     assert.equal(arm64.target_arch, 'arm64');
-    assert.deepEqual(JSON.parse(arm64.ut_runner), [...SELF_HOSTED_ARM64_RUNNER]);
+    assert.deepEqual(JSON.parse(arm64.ut_runner), [...SELF_HOSTED_HEAVY_ARM64_RUNNER]);
+    assert.deepEqual(JSON.parse(arm64.light_runner), [...SELF_HOSTED_ARM64_RUNNER]);
 
     const trustedArmPr = route('pull_request', 'pr', 'jiuwenswarm', null, 'linux-windows', { trustedPr: true });
     assert.equal(trustedArmPr.self_hosted_pr, true);
@@ -142,7 +143,7 @@ test('mocked E2E matrix routes every mocked shard to self-hosted when enabled', 
   for (const shard of ['standard-config', 'standard-journeys', 'research', 'governed', 'literature']) {
     assert.ok(SELF_HOSTED_MOCKED_SHARDS.has(shard), shard);
     assert.deepEqual(byShard[shard].runner, [...SELF_HOSTED_HEAVY_RUNNER], shard);
-    assert.deepEqual(armByShard[shard].runner, [...SELF_HOSTED_ARM64_RUNNER], shard);
+    assert.deepEqual(armByShard[shard].runner, [...SELF_HOSTED_HEAVY_ARM64_RUNNER], shard);
     assert.equal(byShard[shard].self_hosted, true, shard);
     const expected = !PARALLEL_MOCKED_SHARDS.has(shard) ? 1
       : SELF_HOSTED_FOUR_STACK_SHARDS.has(shard) ? SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY : HOSTED_MOCKED_LOCAL_CONCURRENCY;
@@ -194,7 +195,7 @@ test('tier-policy and mocked-matrix CLIs propagate CI_SELF_HOSTED_MERGE_QUEUE ac
   writeFileSync(planPath, JSON.stringify(fiveShardPlan()));
   for (const [name, flag, runnerArch, expectedRunner] of [
     ['matrix-x64', 'true', 'X64', JSON.stringify(SELF_HOSTED_HEAVY_RUNNER)],
-    ['matrix-arm64', 'true', 'ARM64', JSON.stringify(SELF_HOSTED_ARM64_RUNNER)],
+    ['matrix-arm64', 'true', 'ARM64', JSON.stringify(SELF_HOSTED_HEAVY_ARM64_RUNNER)],
     ['matrix-off', 'false', 'X64', '"ubuntu-latest"'],
   ]) {
     const out = join(root, `${name}.out`);

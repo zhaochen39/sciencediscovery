@@ -41,6 +41,7 @@ export const SELF_HOSTED_PR_ARM64_RUNNER = Object.freeze(['self-hosted', 'Linux'
 export const SELF_HOSTED_X64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
 export const SELF_HOSTED_ARM64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'ARM64', 'sciencediscovery-light']);
 export const SELF_HOSTED_HEAVY_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
+export const SELF_HOSTED_HEAVY_ARM64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'ARM64', 'sciencediscovery']);
 export const TRUSTED_PR_ASSOCIATIONS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 /**
@@ -83,7 +84,7 @@ export function route(
     ? (process.env.CI_RUNNER_ARCH === 'ARM64' ? 'arm64' : 'amd64') : 'amd64';
   const pr_runner = target_arch === 'arm64' ? SELF_HOSTED_PR_ARM64_RUNNER : SELF_HOSTED_PR_RUNNER;
   const ut_runner = JSON.stringify(self_hosted_merge_queue
-    ? (target_arch === 'arm64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_HEAVY_RUNNER)
+    ? (target_arch === 'arm64' ? SELF_HOSTED_HEAVY_ARM64_RUNNER : SELF_HOSTED_HEAVY_RUNNER)
     : self_hosted_pr ? pr_runner : 'ubuntu-latest');
   const light_runner = JSON.stringify(self_hosted_merge_queue
     ? (target_arch === 'arm64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_LIGHT_RUNNER)

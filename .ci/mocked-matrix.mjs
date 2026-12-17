@@ -9,7 +9,7 @@ import {
   PARALLEL_MOCKED_SHARDS,
   SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY,
 } from '../test/support/tagged/execution.mjs';
-import { SELF_HOSTED_ARM64_RUNNER, SELF_HOSTED_PR_ARM64_RUNNER, SELF_HOSTED_PR_RUNNER, SELF_HOSTED_HEAVY_RUNNER } from './tier-policy.mjs';
+import { SELF_HOSTED_HEAVY_ARM64_RUNNER, SELF_HOSTED_PR_ARM64_RUNNER, SELF_HOSTED_PR_RUNNER, SELF_HOSTED_HEAVY_RUNNER } from './tier-policy.mjs';
 
 // Every mocked shard runs on the self-hosted pool once merge-queue routing is on,
 // and on the separate PR pool for a trusted pull request. The
@@ -34,7 +34,7 @@ export const SELF_HOSTED_FOUR_STACK_SHARDS = Object.freeze(new Set(['standard-jo
 export function buildMockedMatrix(plan, { selfHostedMergeQueue = false, selfHostedPr = false, runnerArch = 'X64' } = {}) {
   if (!['X64', 'ARM64'].includes(runnerArch)) throw new Error(`Unsupported self-hosted runner architecture: ${runnerArch}`);
   const pool = selfHostedMergeQueue === true
-    ? (runnerArch === 'ARM64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_HEAVY_RUNNER)
+    ? (runnerArch === 'ARM64' ? SELF_HOSTED_HEAVY_ARM64_RUNNER : SELF_HOSTED_HEAVY_RUNNER)
     : selfHostedPr === true
       ? (runnerArch === 'ARM64' ? SELF_HOSTED_PR_ARM64_RUNNER : SELF_HOSTED_PR_RUNNER) : null;
   const include = mockedShards(plan).map(({ name }) => {

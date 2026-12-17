@@ -290,6 +290,7 @@ jobs:
       backend: ${{ needs.policy.outputs.backend }}
       e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
+      runner-arch: ${{ needs.policy.outputs.target_arch == 'arm64' && 'ARM64' || 'X64' }}
 
   real-scheduled:
     name: L4/L5 real E2E
@@ -304,6 +305,7 @@ jobs:
       backend: ${{ needs.policy.outputs.backend }}
       e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
+      runner-arch: ${{ needs.policy.outputs.target_arch == 'arm64' && 'ARM64' || 'X64' }}
 
   st-real:
     name: Real model ST
@@ -359,6 +361,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
+          version: "0.9.26"
           enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
 
       # ut-runner executes real bubblewrap. Ubuntu 24.04 runners ship an
@@ -584,6 +587,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
+          version: "0.9.26"
           enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
 
       - name: Provision sandbox for the installed Evolve task journey
@@ -708,6 +712,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
+          version: "0.9.26"
           enable-cache: ${{ !matrix.self_hosted }}
           python-version: "3.12"
 
@@ -859,6 +864,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         if: matrix.suite == 'api-reviewer'
         with:
+          version: "0.9.26"
           enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
       - name: Use local JiuwenSwarm cache
         if: ${{ needs.policy.outputs.self_hosted == 'true' && matrix.suite == 'api-reviewer' }}
@@ -1006,6 +1012,7 @@ jobs:
           cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         with:
+          version: "0.9.26"
           enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
       - name: Use local JiuwenSwarm cache
         if: ${{ needs.policy.outputs.self_hosted == 'true' }}

@@ -10,7 +10,11 @@ prepare_upstream() {
   if [[ -z "${DRB_UPSTREAM_DIR:-}" ]]; then
     export DRB_UPSTREAM_DIR="${CI_RUNTIME_DIR:-$PWD/.test-runs}/drb-evaluator"
     if [[ ! -d "$DRB_UPSTREAM_DIR/.git" ]]; then
-      git clone --no-checkout https://github.com/Ayanami0730/deep_research_bench.git "$DRB_UPSTREAM_DIR"
+      local drb_source="https://github.com/Ayanami0730/deep_research_bench.git"
+      if [[ -d /ci-cache/drb-evaluator/.git ]]; then
+        drb_source="/ci-cache/drb-evaluator"
+      fi
+      git clone --no-checkout "$drb_source" "$DRB_UPSTREAM_DIR"
       git -C "$DRB_UPSTREAM_DIR" checkout --detach 852f4022d1f98fb707222e395405136e8f0e8d52
     fi
   fi
