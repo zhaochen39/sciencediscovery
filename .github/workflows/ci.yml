@@ -767,6 +767,18 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
+  client-e2e:
+    name: Clients
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    uses: ./.github/workflows/client-e2e.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      profile: ${{ needs.policy.outputs.profile }}
+    secrets: inherit
+
   desktop-system:
     name: Desktop System Chromium ST (${{ matrix.slice }})
     needs: [policy, l1]
@@ -2257,7 +2269,7 @@ jobs:
     # Keep the required check name for PR and queue events. Manual package
     # runs report a distinct check even if the policy fails to resolve inputs.
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
-    needs: [policy, l1, ut, st, st-legacy, st-real, desktop-mocked, desktop-system, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
+    needs: [policy, l1, ut, st, st-legacy, st-real, desktop-mocked, desktop-system, client-e2e, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 5

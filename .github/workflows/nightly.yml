@@ -49,6 +49,7 @@
 # points the daily download table there, in the `publish-obs` job below.
 
 name: Nightly
+run-name: ${{ inputs['clients-only'] && 'Nightly clients-only' || 'Nightly full' }}
 
 on:
   schedule:
@@ -61,6 +62,10 @@ on:
     - cron: "0 16 * * *"
   workflow_dispatch:
     inputs:
+      clients-only:
+        description: "Run only the new client suites (skip core Gate and External ST)"
+        type: boolean
+        default: false
       # The schedule runs both of these by itself; a dispatch starts from off
       # and turns on what it wants (the `stamp` job decides). The nightly of the
       # day is the build the team reads in the morning, so it is signed and
@@ -130,7 +135,7 @@ jobs:
             # so a dispatch elsewhere cannot suppress this ref's fallback.
             dispatch=$(gh run list -R "${GITHUB_REPOSITORY}" -b "${GITHUB_REF_NAME}" \
               -w nightly.yml -e workflow_dispatch -s success --created ">=${since}" \
-              --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+              --limit 100 --json databaseId,displayTitle --jq '[.[] | select(.displayTitle != "Nightly clients-only")][0].databaseId // empty')
             if [[ -n "${dispatch}" ]]; then
               # Read every page: per_page=100 keeps a real nightly's 52 jobs
               # on one page, but --paginate covers a longer run, and the
@@ -221,7 +226,7 @@ jobs:
   gate:
     name: Gate
     needs: [guard, stamp]
-    if: needs.guard.outputs.run == 'true'
+    if: needs.guard.outputs.run == 'true' && !inputs['clients-only']
     uses: ./.github/workflows/ci.yml
     # ci.yml's windows-desktop/macos-desktop jobs declare job-level
     # `actions: read` (T3.2 two-strike perf trend chain). A reusable
@@ -242,10 +247,20 @@ jobs:
       # compare it: the expression, not the output, is the boolean.
       macos-signed: ${{ needs.stamp.outputs.sign_macos == 'true' }}
 
+  clients:
+    name: Clients
+    needs: guard
+    if: needs.guard.outputs.run == 'true' && inputs['clients-only']
+    uses: ./.github/workflows/client-e2e.yml
+    permissions:
+      actions: read
+      contents: read
+    secrets: inherit
+
   st-external:
     name: External ST
     needs: [guard, stamp]
-    if: needs.guard.outputs.run == 'true'
+    if: needs.guard.outputs.run == 'true' && !inputs['clients-only']
     uses: ./.github/workflows/external-st.yml
 
   # Every scheduled night mirrors its build; a dispatch does when it asked to.
@@ -324,12 +339,13 @@ jobs:
   # outcome of every gate job in the run summary.
   report:
     name: Report the outcome
-    needs: [guard, stamp, gate, st-external, publish-gitcode, publish-obs]
+    needs: [guard, stamp, gate, st-external, clients, publish-gitcode, publish-obs]
     if: always() && needs.guard.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Download case execution details
+        if: ${{ !inputs['clients-only'] }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -337,6 +353,8 @@ jobs:
           path: case-execution
       - name: Summarize
         env:
+          CLIENT_RESULT: ${{ needs.clients.result }}
+          CLIENTS_ONLY: ${{ inputs['clients-only'] }}
           RESULT: ${{ needs.gate.result }}
           EXTERNAL_ST_RESULT: ${{ needs.st-external.result }}
           GITCODE_RESULT: ${{ needs.publish-gitcode.result }}
@@ -349,6 +367,7 @@ jobs:
             echo "### Nightly ${VERSION}"
             echo
             echo "Gate: **${RESULT}** for \`${GITHUB_SHA}\`"
+            echo "Client E2E: **${CLIENT_RESULT}**"
             echo "Linux external ST: **${EXTERNAL_ST_RESULT}**"
             echo "GitCode daily upload: **${GITCODE_RESULT}**"
             echo "OBS upload: **${OBS_RESULT}**"
@@ -365,4 +384,8 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           # A skipped or cancelled gate is not a pass either; only success is.
-          [[ "${RESULT}" == "success" && "${EXTERNAL_ST_RESULT}" == "success" ]]
+          if [[ "$CLIENTS_ONLY" == true ]]; then
+            [[ "$CLIENT_RESULT" == success ]]
+          else
+            [[ "${RESULT}" == "success" && "${EXTERNAL_ST_RESULT}" == "success" ]]
+          fi

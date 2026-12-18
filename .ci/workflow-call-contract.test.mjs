@@ -252,3 +252,36 @@ ${withArgs.join('\n')}
     "caller.yml: job 'gate' passes with.missing, which called.yml does not declare under on.workflow_call.inputs",
   ], 'an undeclared input is still reported');
 });
+
+// Job-level env is evaluated before runner context exists. Steps may use it.
+test('workflow job env never references runner context', () => {
+  const ci = readFileSync(new URL('ci.yml', workflowDirectory), 'utf8');
+  for (const block of ci.split(/\n(?=  [\w-]+:\n)/)) {
+    const jobEnv = block.match(/^    env:\n((?:[ ]{6}[^\n]*\n|\n)*)/m)?.[1] ?? '';
+    assert.doesNotMatch(jobEnv, /\$\{\{[^}]*\brunner\./);
+  }
+  const clients = readFileSync(new URL("client-e2e.yml", workflowDirectory), "utf8");
+  assert.match(clients, /BIOMNI_DATA_ROOT=\$dataRoot/);
+  assert.match(clients, /\$env:GITHUB_ENV/);
+});
+
+test('Nightly starts a separate client chain and supports client-only dispatch', () => {
+  const nightly = readFileSync(new URL('nightly.yml', workflowDirectory), 'utf8');
+  const clients = readFileSync(new URL('client-e2e.yml', workflowDirectory), 'utf8');
+  assert.match(nightly, /clients-only:/);
+  assert.match(nightly, /needs: \[guard, stamp, gate, st-external, clients, publish-gitcode, publish-obs\]/);
+  // Check the actual top-level client job without depending on a YAML parser.
+  const clientJob = nightly.split('\n  clients:\n')[1]?.split(/\n  [\w-]+:/)[0] ?? '';
+  assert.match(clientJob, /needs: guard/);
+  assert.doesNotMatch(clientJob, /needs:.*(?:gate|st-external)/);
+  assert.match(clientJob, /uses: \.\/\.github\/workflows\/client-e2e.yml/);
+  for (const id of ['policy', 'l1', 'desktop-mocked', 'desktop-stack', 'binary', 'windows-desktop', 'windows-l5', 'client-gate']) {
+    assert.ok(clients.includes(`\n  ${id}:\n`), id);
+  }
+  assert.match(clients, /node scripts\/binary-release\/build-runner.mjs/);
+  assert.doesNotMatch(clients, /bash scripts\/package-binary-release.sh/);
+  const installer = clients.split('\n  windows-desktop:\n')[1]?.split(/\n  [\w-]+:/)[0] ?? '';
+  assert.match(installer, /SD_PACKAGE_BACKEND: hyperbot/);
+  assert.match(installer, /node application\/scripts\/verify-packaged-hyperbot\.mjs/);
+  assert.doesNotMatch(installer, /scripts\/jiuwenswarm\.mjs setup/);
+});

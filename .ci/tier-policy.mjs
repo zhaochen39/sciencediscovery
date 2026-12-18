@@ -26,7 +26,7 @@ const packageJobs = new Map([
   // SD_MAC_* repo secrets, otherwise the macOS job fails its preflight.
   ['all', ['binary', 'windows-desktop', 'macos-desktop']],
 ]);
-const testJobs = ['ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'desktop-mocked', 'real-merge', 'real-scheduled'];
+const testJobs = ['client-e2e', 'ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'desktop-mocked', 'real-merge', 'real-scheduled'];
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
@@ -226,6 +226,7 @@ export function gate(profile, needs) {
   const realJob = profile === 'merge' ? 'real-merge' : profile === 'pr' ? null : 'real-scheduled';
   if (realJob) required.push(realJob);
   const scheduled = desktopProfiles.includes(profile);
+  required.push('client-e2e');
   if (scheduled) required.push('st-real');
   // Linux and Docker distributions run on PRs and nightly/release. Both
   // desktop installers are required for nightly and release gates.
