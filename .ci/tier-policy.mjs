@@ -76,7 +76,11 @@ export function route(
   // separate pool, independent of the merge-queue variable. A manual run joins
   // the pool its requested profile belongs to, and only when opted in.
   const manual = event === 'workflow_dispatch' && selfHostedManual === true;
-  const self_hosted_merge_queue = (event === 'merge_group' && selfHostedMergeQueue === true) || (manual && profile === 'merge');
+  const scheduledOrRelease = ['schedule', 'push', 'workflow_call', 'workflow_dispatch'].includes(event)
+    && (profile === 'daily' || profile === 'release');
+  const self_hosted_merge_queue = (event === 'merge_group' && selfHostedMergeQueue === true)
+    || (manual && profile === 'merge')
+    || scheduledOrRelease;
   const self_hosted_pr = (event === 'pull_request' && trustedPr === true) || (manual && profile === 'pr');
   const self_hosted = self_hosted_merge_queue || self_hosted_pr;
   const target_arch = self_hosted_merge_queue || self_hosted_pr

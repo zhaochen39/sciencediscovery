@@ -164,7 +164,7 @@ test('the architecture sampled by the policy job pins the PR pool, its target an
 
 test('trustedPr never routes other events, and the merge queue keeps its own pools', () => {
   for (const event of ['workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
-    for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
+    for (const profile of ['pr', 'merge', 'package']) {
       const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
         selfHostedMergeQueue: true, trustedPr: true,
       });
@@ -173,6 +173,13 @@ test('trustedPr never routes other events, and the merge queue keeps its own poo
       for (const key of ['ut_runner', 'light_runner']) {
         assert.equal(JSON.parse(policy[key]), 'ubuntu-latest', `${event}/${profile} ${key}`);
       }
+    }
+    for (const profile of ['daily', 'release']) {
+      const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
+        trustedPr: true,
+      });
+      assert.equal(policy.self_hosted_pr, false, `${event}/${profile}`);
+      assert.equal(policy.self_hosted, true, `${event}/${profile}`);
     }
   }
   const queue = policyFor('merge_group', { mergeQueue: true });
