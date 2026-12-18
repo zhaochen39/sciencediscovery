@@ -35,7 +35,6 @@ jobs:
     timeout-minutes: 120
     env:
       SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
-      CI_ST_WORKERS: ${{ matrix.fixture == 'privileged' && '1' || '6' }}
     strategy:
       fail-fast: false
       matrix:
@@ -93,12 +92,12 @@ jobs:
             echo "SCIENCE_ST_JAVA_HOME=$JAVA_HOME"
           } >> "$GITHUB_ENV"
       - name: Use local JiuwenSwarm cache
-        if: ${{ matrix.fixture != 'privileged' }}
+        if: ${{ matrix.fixture == 'standard' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
       - name: Cache the pinned Swarm SDK
-        if: ${{ matrix.fixture == 'privileged' }}
+        if: ${{ matrix.fixture != 'standard' }}
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/st-jiuwenswarm/src
@@ -109,7 +108,7 @@ jobs:
           JIUWENSWARM_SRC: ${{ env.JIUWENSWARM_SRC || format('{0}/st-jiuwenswarm/src', runner.temp) }}
           JIUWENSWARM_HOME: ${{ runner.temp }}/st-external-runtime/with-jiuwenswarm/home
         run: |
-          if [[ "${{ matrix.fixture }}" == privileged ]]; then
+          if [[ "${{ matrix.fixture }}" != standard ]]; then
             bash scripts/jiuwenswarm.sh setup
           fi
           echo "JIUWENSWARM_SRC=$JIUWENSWARM_SRC" >> "$GITHUB_ENV"

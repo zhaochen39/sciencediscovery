@@ -313,7 +313,7 @@ export async function main(args=process.argv.slice(2)) {
   // virtualenvs, exactly as `--slice e2e` does.
   const light=slice==='l1'||profileName==='l1';
   const categories=query.category??(light?['ut']:slice==='shared'?['ut','st','e2e']:[slice === 'e2e-real' ? 'e2e' : slice]);
-  const stQuery=slice==='st'||(dimensions.length>0&&categories.length===1&&categories[0]==='st');
+  const stQuery=slice==='st'||(dimensions.length>0&&categories.length===1&&categories[0]==='st'&&!(query.fixture?.length===1&&query.fixture[0]==='privileged'));
   const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):stQuery?stWorkers(process.env.CI_ST_WORKERS):1;
   const needUT=!light&&categories.includes('ut'), needPW=categories.includes('e2e');
   // Playwright's default transform cache is per OS user. Independent shards
