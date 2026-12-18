@@ -312,8 +312,9 @@ export async function main(args=process.argv.slice(2)) {
   // asked: a query for `--category e2e` needs Chromium and not the Python
   // virtualenvs, exactly as `--slice e2e` does.
   const light=slice==='l1'||profileName==='l1';
-  const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):slice==='st'?stWorkers(process.env.CI_ST_WORKERS):1;
   const categories=query.category??(light?['ut']:slice==='shared'?['ut','st','e2e']:[slice === 'e2e-real' ? 'e2e' : slice]);
+  const stQuery=slice==='st'||(dimensions.length>0&&categories.length===1&&categories[0]==='st');
+  const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):stQuery?stWorkers(process.env.CI_ST_WORKERS):1;
   const needUT=!light&&categories.includes('ut'), needPW=categories.includes('e2e');
   // Playwright's default transform cache is per OS user. Independent shards
   // can collect an incomplete suite when they compile the same spec at once.
@@ -507,7 +508,7 @@ export async function main(args=process.argv.slice(2)) {
     // CI_RUNTIME_DIR, which would leave several hundred MB per job behind.
     const swarmRuntimeRoot=process.env.SCIENCE_AGENT_DATA_DIR?.trim()||process.env.CI_RUNTIME_DIR||join(outputDir,'runtime');
     const swarmState=resolve(root,swarmRuntimeRoot,'swarm');
-    const instanceCount=declaring.length?(slice==='st'?Math.min(workers,declaring.length):1):0;
+    const instanceCount=declaring.length?(stQuery?Math.min(workers,declaring.length):1):0;
     const instances=Array.from({length:instanceCount},(_,slot)=>({
       instance:`sd-st-${slot+1}`,log:join(outputDir,`swarm-${slot+1}.log`),readyMs:null,exitCode:null,
     }));
@@ -558,7 +559,7 @@ export async function main(args=process.argv.slice(2)) {
       }
     }}));
     let completed;
-    try {completed=await schedule(tasks,{workers,signal:controller.signal,onChange:active=>{peakWorkers=Math.max(peakWorkers,active);},pools:instanceCount?{[SWARM]:instanceCount}:{},deferResources:slice==='st'&&instanceCount>1});}
+    try {completed=await schedule(tasks,{workers,signal:controller.signal,onChange:active=>{peakWorkers=Math.max(peakWorkers,active);},pools:instanceCount?{[SWARM]:instanceCount}:{},deferResources:stQuery&&instanceCount>1});}
     finally {
       process.removeListener('SIGINT',abort);process.removeListener('SIGTERM',abort);
       await Promise.all(swarms.map(async(swarm,slot)=>{instances[slot].exitCode=await swarm.stop();}));
