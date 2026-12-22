@@ -134,6 +134,7 @@ jobs:
       st_suites: ${{ steps.policy.outputs.st_suites }}
       real: ${{ steps.policy.outputs.real }}
       test_layers: ${{ steps.policy.outputs.test_layers }}
+      hyperbot_context: ${{ steps.policy.outputs.hyperbot_context }}
       binary: ${{ steps.policy.outputs.binary }}
       distribution: ${{ steps.policy.outputs.distribution }}
       docker: ${{ steps.policy.outputs.docker }}
@@ -288,6 +289,55 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
+
+  hyperbot-context:
+    name: Hyperbot context budget E2E
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.hyperbot_context == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/hyperbot-context/home
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime/hyperbot-context/home/.venv/bin/python
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Resolve the pinned Hyperbot revision
+        id: hyperbot-pin
+        run: revision=$(node .ci/hyperbot-revision.mjs) && echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out pinned Hyperbot
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
+          path: hyperbot
+      - name: Build ScienceDiscovery and the pinned Hyperbot Worker
+        run: |
+          pnpm install --frozen-lockfile
+          bash .ci/provision-hyperbot-e2e.sh
+          pnpm build
+      - name: Run Hyperbot context budget journey with a local model stub
+        run: node test/api/hyperbot-context-budget-journey.mjs
+      - name: Upload Hyperbot context budget evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-context-budget-results
+          path: .ci-results/hyperbot-context-budget
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
 
   ut:
     needs: [policy, l1]
@@ -2350,7 +2400,7 @@ jobs:
     # Keep the required check name for PR and queue events. Manual package
     # runs report a distinct check even if the policy fails to resolve inputs.
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
-    needs: [policy, l1, ut, st, st-legacy, st-real, desktop-mocked, desktop-system, client-e2e, real-merge, real-scheduled, binary, docker, windows-desktop, windows-installed-e2e, macos-desktop]
+    needs: [policy, l1, ut, st, st-legacy, st-real, desktop-mocked, hyperbot-context, desktop-system, client-e2e, real-merge, real-scheduled, binary, docker, windows-desktop, windows-installed-e2e, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 5

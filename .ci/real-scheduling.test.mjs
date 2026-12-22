@@ -41,6 +41,7 @@ function results(profile, event = 'workflow_dispatch') {
     needs['windows-installed-e2e'].result = 'skipped';
   }
   if (!policy.mocked) needs['desktop-mocked'].result = 'skipped';
+  if (!policy.hyperbot_context) needs['hyperbot-context'].result = 'skipped';
   if (policy.st_suites === '[]') needs['st-legacy'].result = 'skipped';
   if (policy.desktop_system === '[]') needs['desktop-system'].result = 'skipped';
   return needs;

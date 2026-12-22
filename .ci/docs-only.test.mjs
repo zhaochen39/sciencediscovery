@@ -17,7 +17,7 @@ const jobs = Object.fromEntries(workflow.split('\njobs:\n')[1].split(/\n(?=  [\w
   .map(block => [block.match(/^  ([\w-]+):/)[1], block]));
 const condition = block => block.match(/\bif: (?:>-\s*)?\$\{\{([\s\S]*?)\}\}/)?.[1].trim();
 const dependencies = name => (jobs[name].match(/^    needs: (.+)/m)?.[1] ?? '').replace(/[\[\]]/g, '').split(', ').filter(Boolean);
-const unaffected = ['client-e2e', 'ut', 'st', 'st-legacy', 'st-real', 'desktop-mocked', 'desktop-system', 'coverage', 'binary', 'docker', 'windows-desktop', 'windows-installed-e2e', 'macos-desktop', 'real-merge', 'real-scheduled'];
+const unaffected = ['client-e2e', 'ut', 'st', 'st-legacy', 'st-real', 'desktop-mocked', 'hyperbot-context', 'desktop-system', 'coverage', 'binary', 'docker', 'windows-desktop', 'windows-installed-e2e', 'macos-desktop', 'real-merge', 'real-scheduled'];
 const desktopSpecFiles = [
   'ui-st-smoke.spec.ts', 'workspace.spec.ts', 'system-readiness.spec.ts',
   'system-git-swarm.spec.ts', 'system-swarm-skill-editor.spec.ts',

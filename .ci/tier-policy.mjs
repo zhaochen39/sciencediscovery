@@ -26,7 +26,7 @@ const packageJobs = new Map([
   // SD_MAC_* repo secrets, otherwise the macOS job fails its preflight.
   ['all', ['binary', 'windows-desktop', 'macos-desktop']],
 ]);
-const testJobs = ['client-e2e', 'windows-installed-e2e', 'ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'desktop-mocked', 'real-merge', 'real-scheduled'];
+const testJobs = ['client-e2e', 'windows-installed-e2e', 'ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'desktop-mocked', 'hyperbot-context', 'real-merge', 'real-scheduled'];
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
@@ -109,6 +109,7 @@ export function route(
   const stSuites = selectLegacySt(stPaths, inventory.entries, assignments);
   const desktop_ui_st = !docs_only && ['merge', 'daily', 'release'].includes(profile);
   const distribution = distributionProfiles.includes(profile);
+  const hyperbot_context = !docs_only && ['pr', 'merge'].includes(profile);
   const desktop = desktopProfiles.includes(profile);
   const selectedBackend = backendName(backend);
   // The shipped Docker image uses JiuwenSwarm and has its own distribution
@@ -124,6 +125,7 @@ export function route(
     : signMacos === true && desktop;
   return {
     profile, backend: selectedBackend, test_layers: !packaging,
+    hyperbot_context,
     desktop_specs, desktop_ui_st,
     st_paths: JSON.stringify(stPaths), st_suites: JSON.stringify(stSuites), desktop_system: JSON.stringify(system),
     mocked: !packaging && (desktop_ui_st || desktop_specs !== 'none'), real: !packaging && profile !== 'pr',
@@ -233,6 +235,7 @@ export function gate(profile, needs) {
     ['desktop-mocked', needs.policy?.outputs?.desktop_ui_st === 'true' || needs.policy?.outputs?.desktop_specs !== 'none'],
     ['st-legacy', needs.policy?.outputs?.st_suites !== '[]'],
     ['desktop-system', needs.policy?.outputs?.desktop_system !== '[]'],
+    ['hyperbot-context', needs.policy?.outputs?.hyperbot_context === 'true'],
   ]);
   for (const [job, selected] of optional) if (selected) required.push(job);
   const realJob = profile === 'merge' ? 'real-merge' : profile === 'pr' ? null : 'real-scheduled';

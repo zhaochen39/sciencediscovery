@@ -61,16 +61,17 @@ test('the mocked Desktop PR plan excludes specs with dedicated Playwright config
 });
 
 test('aggregate gate rejects failed, missing, skipped and cancelled required jobs',()=>{
-  const needs=Object.fromEntries(['policy','l1','client-e2e','ut','st','st-legacy','st-real','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','windows-installed-e2e','macos-desktop'].map(n=>[n,{result:'success'}]));
+  const needs=Object.fromEntries(['policy','l1','client-e2e','ut','st','st-legacy','st-real','desktop-mocked','hyperbot-context','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','windows-installed-e2e','macos-desktop'].map(n=>[n,{result:'success'}]));
   for(const n of ['real-scheduled','st-real','binary','docker','windows-desktop','windows-installed-e2e','macos-desktop']) needs[n]={result:'skipped'};
-  needs.policy.outputs={ desktop_ui_st:'true', st_suites:'[{"suite":"agent-runner"}]', desktop_system:'[]' };
+  needs.policy.outputs={ desktop_ui_st:'true', hyperbot_context:'true', st_suites:'[{"suite":"agent-runner"}]', desktop_system:'[]' };
   needs['desktop-system']={result:'skipped'};
   assert.deepEqual(gate('merge',needs),[]);
   for(const value of ['failure','cancelled','skipped',undefined]) {
     assert.notEqual(gate('merge',{...needs,'real-merge':{result:value}}).length,0);
   }
   for(const n of ['real-merge','real-scheduled','desktop-mocked']) needs[n]={result:'skipped'};
-  needs.policy.outputs={ desktop_specs:'none', st_suites:'[]', desktop_system:'[]' };
+  needs['hyperbot-context']={result:'skipped'};
+  needs.policy.outputs={ desktop_specs:'none', hyperbot_context:'false', st_suites:'[]', desktop_system:'[]' };
   needs['st-legacy']={result:'skipped'};
   for(const n of ['binary','docker']) needs[n]={result:'success'};
   needs['windows-desktop']={result:'skipped'};
@@ -80,11 +81,12 @@ test('aggregate gate rejects failed, missing, skipped and cancelled required job
 
 test('PRs without selected Desktop cases require builds; merge requires UI-ST; daily and release require both',()=>{
   for(const profile of ['pr','merge','daily','release']) {
-    const needs=Object.fromEntries(['policy','l1','client-e2e','ut','st','st-legacy','st-real','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','windows-installed-e2e','macos-desktop'].map(n=>[n,{result:'success'}]));
-    needs.policy.outputs={ desktop_ui_st:String(profile!=='pr'), st_suites:'[]', desktop_system:'[]' };
+    const needs=Object.fromEntries(['policy','l1','client-e2e','ut','st','st-legacy','st-real','desktop-mocked','hyperbot-context','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','windows-installed-e2e','macos-desktop'].map(n=>[n,{result:'success'}]));
+    needs.policy.outputs={ desktop_ui_st:String(profile!=='pr'), hyperbot_context:String(['pr','merge'].includes(profile)), st_suites:'[]', desktop_system:'[]' };
     for(const n of ['st-legacy','desktop-system']) needs[n]={result:'skipped'};
     const distribution=profile!=='merge';
     if(profile!=='merge') needs['real-merge']={result:'skipped'};
+    if(!['pr','merge'].includes(profile)) needs['hyperbot-context']={result:'skipped'};
     if(!['daily','release'].includes(profile)) needs['real-scheduled']={result:'skipped'};
     if(!distribution) for(const n of ['binary','docker']) needs[n]={result:'skipped'};
     if(!['daily','release'].includes(profile)) {
@@ -116,7 +118,7 @@ test('all distribution profiles require the JiuwenSwarm Docker image independent
     const hyperbot = route('workflow_dispatch', profile, undefined, null, undefined, {
       desktopSpecFiles: ['system-readiness.spec.ts'],
     });
-    const needs = Object.fromEntries(['policy','l1','client-e2e','ut','st','st-legacy','st-real','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','windows-installed-e2e','macos-desktop'].map(n=>[n,{result:'success'}]));
+    const needs = Object.fromEntries(['policy','l1','client-e2e','ut','st','st-legacy','st-real','desktop-mocked','hyperbot-context','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','windows-installed-e2e','macos-desktop'].map(n=>[n,{result:'success'}]));
     needs.policy = { result: 'success', outputs: Object.fromEntries(Object.entries(hyperbot).map(([k,v])=>[k,String(v)])) };
     if (profile === 'pr') {
       needs.policy.outputs.st_suites = '[]';
@@ -125,6 +127,7 @@ test('all distribution profiles require the JiuwenSwarm Docker image independent
     } else {
       needs['real-merge'] = { result: 'skipped' };
     }
+    if (profile !== 'pr') needs['hyperbot-context'] = { result: 'skipped' };
     assert.deepEqual(gate(profile, needs), [], profile);
     for (const result of ['skipped', 'failure', 'cancelled', undefined]) {
       assert.ok(gate(profile, { ...needs, docker: { result } }).some(problem => problem.startsWith('docker:')), profile);
