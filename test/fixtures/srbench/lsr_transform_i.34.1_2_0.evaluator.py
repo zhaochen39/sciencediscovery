@@ -64,3 +64,4 @@ with open(_RESULT, 'w', encoding='utf-8') as output:
     json.dump(result, output)
 
 
+\n
