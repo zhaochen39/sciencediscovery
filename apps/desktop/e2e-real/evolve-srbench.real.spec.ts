@@ -50,17 +50,23 @@ const PROBLEM = `目标：只跑 LLM-SRBench 的一道题 lsr_transform_i.34.1_2
 problem_id = lsr_transform_i.34.1_2_0
 subset = lsr_transform
 input_vars = omega, c, v（顺序与数据列一致）
-数据已预置在工作区 lsr_transform_i.34.1_2_0.json：train_input / train_output / test_input /
-test_output / input_vars / output_vars，键名与 parquet 列相同；直接读取该文件，不要再联网下载。
-训练最多用 4000 行，id_test 用 test_* 全部行。
+数据、线性起点和 evaluator 已预置在工作区：
+lsr_transform_i.34.1_2_0.json、lsr_transform_i.34.1_2_0.candidate.py、
+lsr_transform_i.34.1_2_0.evaluator.py。evaluator 已内嵌冻结数据，custom_script
+运行在独立 scratch 目录时也能读取同一份数据；不要自己重写 evaluator，不要联网下载。
+使用 evaluatorPath 和 startingPointPath 传入这两个 Python 文件。
+create_evolve_run 必须使用 mode="custom_script"、
+startingPointPath="lsr_transform_i.34.1_2_0.candidate.py" 和
+evaluatorPath="lsr_transform_i.34.1_2_0.evaluator.py"；不要传 evaluatorSource。
 不要跑其它题。
 
 【协议】
 本题单独一棵 PUCT 树（per-problem 语义）。expansions=24，workers=3，同步。
 
 【答案格式 program】
-候选定义可拟合的 equation(omega, c, v, params)（或等价入口）：最多 10 个 params[i]；
-harness 用 scipy.optimize.minimize(..., method="BFGS")、初值 [1.0]*10 拟合后，在 held-out / id_test 上算 NMSE。
+候选沿用 candidate.py 的 equation(omega, c, v, params) 入口，最多 10 个 params[i]；
+冻结 evaluator 用 scipy.optimize.minimize(..., method="BFGS")、初值 [1.0]*10 拟合，
+并在独立 held-out 数据上计算 NMSE。
 禁止 eval/exec/compile；禁止按题号硬编码答案字符串。
 
 【允许函数】
@@ -98,7 +104,7 @@ temperature=0.7, max_tokens=12000, reply_attempts=4, staleness=guarded
 由 create_evolve_run 的 packages 提供依赖，完成设计后立即调用它。
 
 【验收对照】
-记录：linear baseline digits≈1.58 → best digits=12、acc=1。你的 run 在 id_test 上报告同样指标。”`;
+记录 evaluator 返回的 baseline 和候选分数；不要因为 baseline 与某个预期 digits 不同而停止搜索。”`;
 
 /** What a turn that ends on a checkpoint without a card is answered with. */
 const CONTINUATION = "你决定，按文档推荐规模直接跑；使用 PUCT，完成余下检查点并启动搜索。"
@@ -131,6 +137,14 @@ const DATASET_FILE = {
   name: "lsr_transform_i.34.1_2_0.json",
   path: fileURLToPath(new URL("../../../test/fixtures/srbench/lsr_transform_i.34.1_2_0.json", import.meta.url)),
 };
+const CANDIDATE_FILE = {
+  name: "lsr_transform_i.34.1_2_0.candidate.py",
+  path: fileURLToPath(new URL("../../../test/fixtures/srbench/lsr_transform_i.34.1_2_0.candidate.py", import.meta.url)),
+};
+const EVALUATOR_FILE = {
+  name: "lsr_transform_i.34.1_2_0.evaluator.py",
+  path: fileURLToPath(new URL("../../../test/fixtures/srbench/lsr_transform_i.34.1_2_0.evaluator.py", import.meta.url)),
+};
 
 /**
  * E2E-META
@@ -138,7 +152,7 @@ const DATASET_FILE = {
  *          problem and watches it expand past the starting program.
  * Steps:
  *   1. Open a desktop Session pointed at the real endpoint and seed the
- *      problem's rows into its workspace.
+ *      problem's rows, candidate and frozen evaluator into its workspace.
  *   2. Choose PUCT in 程序演进实验, then send the documented LLM-SRBench goal
  *      from the composer, where the dialog leaves its flags as a token.
  *   3. Answer the design checkpoints through the card, or with the documented
@@ -229,9 +243,10 @@ test("desktop /evolve-design reaches three PUCT expansions on an LLM-SRBench pro
 
     await journey.step("Seed the problem's data into the workspace", "The design reads the problem's rows from the workspace, not from a dataset mirror.", async () => {
       // The seed is the same upload route the composer's paperclip uses, so
-      // the file lands where the sandbox sees it — and before the design
-      // starts, so its first turn already has the data to read.
+      // the files land where the design can see them before its first turn.
       await uploadWorkspaceFile(page, fixture!.session.id, DATASET_FILE);
+      await uploadWorkspaceFile(page, fixture!.session.id, CANDIDATE_FILE);
+      await uploadWorkspaceFile(page, fixture!.session.id, EVALUATOR_FILE);
       // Read it back through the route the UI opens a workspace file with: an
       // upload that answered 200 but landed elsewhere would leave the design
       // searching a workspace that does not have the data.
@@ -242,6 +257,13 @@ test("desktop /evolve-design reaches three PUCT expansions on an LLM-SRBench pro
       expect(stored.ok(), `the seeded dataset must be readable back (HTTP ${stored.status()})`).toBe(true);
       const text = await stored.text();
       expect(text, "the seeded dataset must be the extracted problem").toContain("lsr_transform_i.34.1_2_0");
+      for (const file of [CANDIDATE_FILE, EVALUATOR_FILE]) {
+        const response = await page.request.get(
+          `${API_ORIGIN}/api/sessions/${encodeURIComponent(fixture!.session.id)}/file?path=${encodeURIComponent(file.name)}`,
+          { headers: { authorization: `Bearer ${process.env.E2E_API_TOKEN ?? ""}`, connection: "close" } },
+        );
+        expect(response.ok(), `the seeded ${file.name} must be readable back (HTTP ${response.status()})`).toBe(true);
+      }
     });
 
     await journey.step("Start the design from 程序演进实验 with PUCT", "The dialog's flags and the composer's sentence leave as one command.", async () => {
@@ -446,7 +468,11 @@ test("desktop /evolve-design reaches three PUCT expansions on an LLM-SRBench pro
         && finished?.stopReason === "target_reward";
 
       if (!reachedTargetReward) {
-        expect(expanded.length, `The search must record at least ${target} expansions`).toBeGreaterThanOrEqual(target);
+        expect(
+          expanded.length,
+          `The search must record at least ${target} expansions; status=${status}, `
+            + `stopReason=${finished?.stopReason ?? "none"}`,
+        ).toBeGreaterThanOrEqual(target);
       }
 
       const recordsToCheck = expanded.length >= target
